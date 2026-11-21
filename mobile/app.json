@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Darpan Remote",
+    "slug": "darpan-mobile",
+    "version": "1.0.0",
+    "orientation": "default",
+    "scheme": "darpan",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.darpan.remote",
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+        "android.permission.BIND_ACCESSIBILITY_SERVICE"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "./plugins/withDarpanAccessibility",
+      "expo-font"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "39a5157b-e781-4e7c-8899-6791c9d35aaa"
+      }
+    },
+    "owner": "sushrut007"
+  }
+}
