@@ -1,6 +1,8 @@
+import 'react-native-url-polyfill/auto';
 import React, { useEffect } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { colors } from '../src/theme';
 import { useSettingsStore } from '../src/store/settingsStore';
 import { coordinator } from '../src/services/sessionCoordinator';
@@ -9,13 +11,21 @@ export default function RootLayout() {
   const loadSettings = useSettingsStore((s) => s.loadSettings);
 
   useEffect(() => {
-    loadSettings().then(() => {
-      coordinator.connectSignaling();
-    });
+    loadSettings()
+      .then(() => {
+        try {
+          coordinator.connectSignaling();
+        } catch (e) {
+          console.warn('Signaling init warning:', e);
+        }
+      })
+      .catch((err) => {
+        console.warn('Settings load warning:', err);
+      });
   }, []);
 
   return (
-    <>
+    <SafeAreaProvider style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
@@ -47,6 +57,6 @@ export default function RootLayout() {
           }}
         />
       </Stack>
-    </>
+    </SafeAreaProvider>
   );
 }

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { RoomMember } from '../services/signaling/types';
 import { FileTransferProgress, IncomingFileOffer } from '../services/fileTransfer/types';
 import { PreviewFrame } from '../services/protocol/PreviewProtocol';
+import { uint8ArrayToBase64 } from '../utils/base64';
 
 export type SessionRole = 'host' | 'controller' | 'viewer' | null;
 export type ControlState = 'none' | 'requested' | 'granted' | 'denied';
@@ -112,14 +113,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   setRtcConnected: (rtcConnected) => set({ rtcConnected }),
 
   setPreviewFrame: (frame) => {
-    // Convert JPEG Uint8Array to base64 for fast React Native Image rendering
-    let binary = '';
-    const bytes = frame.jpegBytes;
-    const len = bytes.byteLength;
-    for (let i = 0; i < len; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    const b64 = btoa(binary);
+    const b64 = uint8ArrayToBase64(frame.jpegBytes);
 
     set({
       latestPreviewFrame: frame,

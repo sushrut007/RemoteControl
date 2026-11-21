@@ -4,22 +4,34 @@
     "slug": "darpan-mobile",
     "version": "1.0.0",
     "orientation": "default",
+    "icon": "./assets/icon.png",
     "scheme": "darpan",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.darpan.remote",
+      "adaptiveIcon": {
+        "backgroundColor": "#0A0E13",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
       "permissions": [
         "android.permission.INTERNET",
-        "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
-        "android.permission.BIND_ACCESSIBILITY_SERVICE"
+        "android.permission.ACCESS_NETWORK_STATE"
       ]
     },
     "plugins": [
       "expo-router",
       "./plugins/withDarpanAccessibility",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#0A0E13"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

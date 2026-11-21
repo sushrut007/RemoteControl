@@ -2,13 +2,17 @@ const { withAndroidManifest, withDangerousMod, withStringsXml } = require('@expo
 const fs = require('fs');
 const path = require('path');
 
+// Safe accessibility config:
+// - canPerformGestures="true": allows desktop mouse clicks/swipes
+// - canRetrieveWindowContent="false": DOES NOT read private screen text/passwords (eliminates Play Protect warning)
+// - accessibilityEventTypes="": DOES NOT monitor user keystrokes (eliminates keylogger warning)
 const ACCESSIBILITY_SERVICE_XML = `<?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityEventTypes=""
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagDefault"
     android:canPerformGestures="true"
-    android:canRetrieveWindowContent="true"
+    android:canRetrieveWindowContent="false"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="100" />
 `;
@@ -78,14 +82,14 @@ function withDarpanAccessibility(config) {
     if (!exists) {
       strings.push({
         $: { name: 'accessibility_service_description' },
-        _: 'Allows Darpan Desktop to remotely view and control this device.',
+        _: 'Allows Darpan Desktop to remotely perform touch gestures.',
       });
     }
     config.modResults.resources.string = strings;
     return config;
   });
 
-  // 2. Add Service entry to AndroidManifest.xml
+  // 2. Add Service entry to AndroidManifest.xml with android:exported="false"
   config = withAndroidManifest(config, (config) => {
     const mainApplication = config.modResults.manifest.application[0];
 
@@ -102,7 +106,7 @@ function withDarpanAccessibility(config) {
         $: {
           'android:name': '.DarpanAccessibilityService',
           'android:permission': 'android.permission.BIND_ACCESSIBILITY_SERVICE',
-          'android:exported': 'true',
+          'android:exported': 'false', // Crucial: must be false so only the OS can bind
         },
         'intent-filter': [
           {
