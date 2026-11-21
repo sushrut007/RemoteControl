@@ -48,7 +48,7 @@ export interface SessionState {
   setMembers: (members: RoomMember[]) => void;
   setHostDeviceId: (hostDeviceId: string) => void;
   setRtcConnected: (connected: boolean) => void;
-  setPreviewFrame: (frame: PreviewFrame) => void;
+  setPreviewFrame: (frame: PreviewFrame | { base64: string; width: number; height: number; jpegBytes?: Uint8Array }) => void;
   setControlState: (state: ControlState) => void;
   addControlRequest: (deviceId: string, displayName: string) => void;
   removeControlRequest: (deviceId: string) => void;
@@ -112,14 +112,20 @@ export const useSessionStore = create<SessionState>((set) => ({
   setHostDeviceId: (hostDeviceId) => set({ hostDeviceId }),
   setRtcConnected: (rtcConnected) => set({ rtcConnected }),
 
-  setPreviewFrame: (frame) => {
-    const b64 = uint8ArrayToBase64(frame.jpegBytes);
+  setPreviewFrame: (frame: any) => {
+    let uri = '';
+    if (frame.base64) {
+      uri = frame.base64.startsWith('data:') ? frame.base64 : `data:image/jpeg;base64,${frame.base64}`;
+    } else if (frame.jpegBytes) {
+      const b64 = uint8ArrayToBase64(frame.jpegBytes);
+      uri = `data:image/jpeg;base64,${b64}`;
+    }
 
     set({
       latestPreviewFrame: frame,
-      previewBase64: `data:image/jpeg;base64,${b64}`,
-      streamWidth: frame.width,
-      streamHeight: frame.height,
+      previewBase64: uri,
+      streamWidth: frame.width || 1280,
+      streamHeight: frame.height || 720,
     });
   },
 

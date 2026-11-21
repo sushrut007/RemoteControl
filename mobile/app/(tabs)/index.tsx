@@ -11,6 +11,7 @@ import { colors, spacing, typography, borderRadius } from '../../src/theme';
 import { Card, PrimaryButton, StatusPill, AppHeader } from '../../src/components';
 import { useSessionStore } from '../../src/store/sessionStore';
 import { coordinator } from '../../src/services/sessionCoordinator';
+import { DarpanNative } from '../../src/services/native/DarpanNative';
 import { useRouter } from 'expo-router';
 
 export default function HostTab() {
@@ -26,12 +27,22 @@ export default function HostTab() {
 
   const isHost = role === 'host';
 
-  const handleCreateRoom = () => {
+  const handleCreateRoom = async () => {
     if (signalingStatus !== 'connected') {
       Alert.alert('Signaling Offline', 'Waiting for connection to signaling server.');
       return;
     }
     setLoading(true);
+
+    if (DarpanNative.isAvailable) {
+      const granted = await DarpanNative.requestScreenCapture();
+      if (!granted) {
+        setLoading(false);
+        Alert.alert('Permission Denied', 'Screen capture permission is required to host.');
+        return;
+      }
+    }
+
     coordinator.createRoom(pin ? pin.trim() : undefined);
     setTimeout(() => {
       setLoading(false);

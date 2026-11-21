@@ -4,6 +4,8 @@ import { FileTransferManager } from './fileTransfer/FileTransferManager';
 import { useSessionStore } from '../store/sessionStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { ControlProtocol } from './protocol/ControlProtocol';
+import { DarpanNative } from './native/DarpanNative';
+import { uint8ArrayToBase64 } from '../utils/base64';
 
 class SessionCoordinator {
   private static instance: SessionCoordinator;
@@ -25,12 +27,10 @@ class SessionCoordinator {
           useSessionStore.getState().setPreviewFrame(frame);
         },
         onControlPayload: (data) => {
-          // When phone is host and desktop sends control:
           const unpacked = ControlProtocol.unpackControlMessage(data);
           if (unpacked) {
-            // Visual indicator on phone
             if (unpacked.nx !== undefined && unpacked.ny !== undefined) {
-              const x = (unpacked.nx / 65535) * 400; // mapped to screen space
+              const x = (unpacked.nx / 65535) * 400;
               const y = (unpacked.ny / 65535) * 800;
               useSessionStore.getState().addTouchIndicator(x, y);
             }
@@ -56,6 +56,65 @@ class SessionCoordinator {
       this.files
     );
 
+    // Bind Native Module listeners when running on Android
+    if (DarpanNative.isAvailable) {
+      DarpanNative.setListeners({
+        onLocalOffer: (sdp) => {
+          const hostId = this.signaling.hostDeviceId;
+          const target = this.signaling.currentRole === 'host'
+            ? this.signaling.members.find(m => m.device_id !== this.signaling.deviceId)?.device_id
+            : hostId;
+          if (target) {
+            this.signaling.sendSignalOffer(target, sdp);
+          }
+        },
+        onLocalAnswer: (sdp, targetDeviceId) => {
+          this.signaling.sendSignalAnswer(targetDeviceId, sdp);
+        },
+        onLocalIce: (event) => {
+          this.signaling.sendSignalIce(event.targetDeviceId, {
+            candidate: event.candidate,
+            sdpMid: event.sdpMid,
+            sdpMLineIndex: event.sdpMLineIndex,
+          });
+        },
+        onPreviewFrame: (frame) => {
+          useSessionStore.getState().setPreviewFrame({
+            base64: frame.base64,
+            width: frame.width,
+            height: frame.height,
+          });
+        },
+        onWebRtcConnected: () => {
+          useSessionStore.getState().setRtcConnected(true);
+        },
+        onWebRtcDisconnected: () => {
+          useSessionStore.getState().setRtcConnected(false);
+        },
+        onControlPayload: (payloadBase64) => {
+          try {
+            const binary = atob(payloadBase64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const unpacked = ControlProtocol.unpackControlMessage(bytes);
+            if (unpacked && unpacked.nx !== undefined && unpacked.ny !== undefined) {
+              const x = (unpacked.nx / 65535) * 400;
+              const y = (unpacked.ny / 65535) * 800;
+              useSessionStore.getState().addTouchIndicator(x, y);
+            }
+          } catch (_) {}
+        },
+        onFileBinary: (base64Chunk) => {
+          try {
+            const binary = atob(base64Chunk);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            this.files.handleIncomingBinary(bytes);
+          } catch (_) {}
+        },
+      });
+    }
+
     this.files.setListeners({
       onOffer: (offer) => {
         useSessionStore.getState().addPendingOffer(offer);
@@ -63,7 +122,7 @@ class SessionCoordinator {
       onProgress: (progress) => {
         useSessionStore.getState().updateTransferProgress(progress);
       },
-      onComplete: (id, name, isOutgoing, data) => {
+      onComplete: (id, name, isOutgoing) => {
         useSessionStore.getState().addTransferHistory(id, name, isOutgoing, true);
         useSessionStore.getState().removePendingOffer(id);
       },
@@ -84,22 +143,47 @@ class SessionCoordinator {
       },
       onRoomLeft: () => {
         useSessionStore.getState().clearRoom();
+        DarpanNative.stopSession();
         this.rtc.cleanup();
       },
       onMembersUpdated: (members) => {
         useSessionStore.getState().setMembers(members);
       },
+      onMemberJoined: (member) => {
+        if (member.device_id === this.signaling.deviceId) return;
+        // Host creates offer to the newly joined peer
+        if (this.signaling.currentRole === 'host') {
+          if (DarpanNative.isAvailable) {
+            DarpanNative.createOffer(member.device_id);
+          } else {
+            this.rtc.initPeerConnection(member.device_id, true);
+          }
+        }
+      },
       onHostUpdated: (hostDeviceId) => {
         useSessionStore.getState().setHostDeviceId(hostDeviceId);
       },
-      onSignal: (fromDeviceId, signalType, sdp, candidate) => {
+      onSignal: async (fromDeviceId, signalType, sdp, candidate) => {
         if (signalType === 'offer' && sdp) {
-          this.rtc.initPeerConnection(fromDeviceId, false);
-          this.rtc.handleRemoteOffer(sdp);
+          if (DarpanNative.isAvailable) {
+            await DarpanNative.startAsClient(fromDeviceId);
+            await DarpanNative.handleRemoteOffer(sdp);
+          } else {
+            await this.rtc.initPeerConnection(fromDeviceId, false);
+            await this.rtc.handleRemoteOffer(sdp);
+          }
         } else if (signalType === 'answer' && sdp) {
-          this.rtc.handleRemoteAnswer(sdp);
+          if (DarpanNative.isAvailable) {
+            await DarpanNative.handleRemoteAnswer(sdp);
+          } else {
+            await this.rtc.handleRemoteAnswer(sdp);
+          }
         } else if (signalType === 'ice' && candidate) {
-          this.rtc.handleRemoteIce(candidate);
+          if (DarpanNative.isAvailable) {
+            await DarpanNative.handleRemoteIce(candidate);
+          } else {
+            await this.rtc.handleRemoteIce(candidate);
+          }
         }
       },
       onControlRequest: (fromDeviceId, displayName) => {
@@ -154,6 +238,7 @@ class SessionCoordinator {
 
   leaveRoom() {
     this.signaling.leaveRoom();
+    DarpanNative.stopSession();
     this.rtc.cleanup();
   }
 
@@ -172,10 +257,17 @@ class SessionCoordinator {
   }
 
   sendControlPayload(bytes: Uint8Array) {
-    this.rtc.sendControlBinary(bytes);
+    if (DarpanNative.isAvailable) {
+      DarpanNative.sendControlBase64(uint8ArrayToBase64(bytes));
+    } else {
+      this.rtc.sendControlBinary(bytes);
+    }
   }
 
   sendFile(name: string, data: Uint8Array) {
+    if (DarpanNative.isAvailable) {
+      DarpanNative.sendFileBase64(uint8ArrayToBase64(data));
+    }
     return this.files.sendFile(name, data);
   }
 

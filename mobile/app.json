@@ -22,7 +22,7 @@
     },
     "plugins": [
       "expo-router",
-      "./plugins/withDarpanAccessibility",
+      "./plugins/withDarpanNative",
       "expo-font",
       [
         "expo-splash-screen",
