@@ -5,7 +5,7 @@ import { useSessionStore } from '../store/sessionStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { ControlProtocol } from './protocol/ControlProtocol';
 import { DarpanNative } from './native/DarpanNative';
-import { uint8ArrayToBase64 } from '../utils/base64';
+import { uint8ArrayToBase64, base64ToUint8Array } from '../utils/base64';
 
 class SessionCoordinator {
   private static instance: SessionCoordinator;
@@ -56,14 +56,23 @@ class SessionCoordinator {
       this.files
     );
 
+    // Ensure file manager always has a binary sender wired to Native or WebRTC
+    this.files.setSendBinary((bytes: Uint8Array) => {
+      if (DarpanNative.isAvailable) {
+        DarpanNative.sendFileBase64(uint8ArrayToBase64(bytes));
+      } else {
+        this.rtc.sendFilesBinary(bytes);
+      }
+    });
+
     // Bind Native Module listeners when running on Android
     if (DarpanNative.isAvailable) {
       DarpanNative.setListeners({
-        onLocalOffer: (sdp) => {
+        onLocalOffer: (sdp, targetDeviceId) => {
           const hostId = this.signaling.hostDeviceId;
-          const target = this.signaling.currentRole === 'host'
+          const target = targetDeviceId || (this.signaling.currentRole === 'host'
             ? this.signaling.members.find(m => m.device_id !== this.signaling.deviceId)?.device_id
-            : hostId;
+            : hostId);
           if (target) {
             this.signaling.sendSignalOffer(target, sdp);
           }
@@ -93,9 +102,7 @@ class SessionCoordinator {
         },
         onControlPayload: (payloadBase64) => {
           try {
-            const binary = atob(payloadBase64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const bytes = base64ToUint8Array(payloadBase64);
             const unpacked = ControlProtocol.unpackControlMessage(bytes);
             if (unpacked && unpacked.nx !== undefined && unpacked.ny !== undefined) {
               const x = (unpacked.nx / 65535) * 400;
@@ -106,11 +113,11 @@ class SessionCoordinator {
         },
         onFileBinary: (base64Chunk) => {
           try {
-            const binary = atob(base64Chunk);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const bytes = base64ToUint8Array(base64Chunk);
             this.files.handleIncomingBinary(bytes);
-          } catch (_) {}
+          } catch (e) {
+            console.warn('onFileBinary processing error:', e);
+          }
         },
       });
     }
@@ -148,6 +155,17 @@ class SessionCoordinator {
       },
       onMembersUpdated: (members) => {
         useSessionStore.getState().setMembers(members);
+        // If host and peer joined but RTC not connected yet, initiate offer to the peer
+        if (this.signaling.currentRole === 'host' && !useSessionStore.getState().rtcConnected) {
+          const peer = members.find((m) => m.device_id !== this.signaling.deviceId);
+          if (peer) {
+            if (DarpanNative.isAvailable) {
+              DarpanNative.createOffer(peer.device_id);
+            } else {
+              this.rtc.initPeerConnection(peer.device_id, true);
+            }
+          }
+        }
       },
       onMemberJoined: (member) => {
         if (member.device_id === this.signaling.deviceId) return;
@@ -265,9 +283,6 @@ class SessionCoordinator {
   }
 
   sendFile(name: string, data: Uint8Array) {
-    if (DarpanNative.isAvailable) {
-      DarpanNative.sendFileBase64(uint8ArrayToBase64(data));
-    }
     return this.files.sendFile(name, data);
   }
 

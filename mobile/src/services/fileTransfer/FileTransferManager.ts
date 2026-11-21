@@ -5,7 +5,11 @@ const CHUNK_SIZE = 32 * 1024; // 32 KiB chunks per docs/PROTOCOL.md
 export class FileTransferManager {
   private sendChannelBinary: ((bytes: Uint8Array) => void) | null = null;
   private activeTransfers: Map<number, FileTransferProgress> = new Map();
-  private incomingBuffers: Map<number, { chunks: Uint8Array[]; totalSize: number; receivedBytes: number; name: string }> = new Map();
+  private pendingSends: Map<number, { name: string; fileData: Uint8Array }> = new Map();
+  private incomingBuffers: Map<
+    number,
+    { chunks: Uint8Array[]; totalSize: number; receivedBytes: number; name: string }
+  > = new Map();
   private listeners: {
     onOffer?: (offer: IncomingFileOffer) => void;
     onProgress?: (progress: FileTransferProgress) => void;
@@ -154,15 +158,21 @@ export class FileTransferManager {
 
   private handleAccept(view: DataView) {
     const transferId = view.getUint32(2, true);
-    const progress = this.activeTransfers.get(transferId);
-    if (progress && progress.isOutgoing) {
-      progress.status = 'in_progress';
-      this.listeners.onProgress?.(progress);
+    const pending = this.pendingSends.get(transferId);
+    if (pending) {
+      this.streamChunks(transferId, pending.name, pending.fileData);
+    } else {
+      const progress = this.activeTransfers.get(transferId);
+      if (progress && progress.isOutgoing) {
+        progress.status = 'in_progress';
+        this.listeners.onProgress?.(progress);
+      }
     }
   }
 
   private handleReject(view: DataView) {
     const transferId = view.getUint32(2, true);
+    this.pendingSends.delete(transferId);
     const progress = this.activeTransfers.get(transferId);
     if (progress) {
       progress.status = 'rejected';
@@ -217,6 +227,7 @@ export class FileTransferManager {
 
   private handleCancel(view: DataView) {
     const transferId = view.getUint32(2, true);
+    this.pendingSends.delete(transferId);
     const progress = this.activeTransfers.get(transferId);
     if (progress) {
       progress.status = 'cancelled';
@@ -245,7 +256,10 @@ export class FileTransferManager {
     this.activeTransfers.set(transferId, progress);
     this.listeners.onProgress?.(progress);
 
-    // Offer packet: [0x01, 0x30, id: u32, size: u64, name_len: u8, name_bytes, 32 bytes zero sha]
+    // Save pending send so chunks are pumped upon peer acceptance
+    this.pendingSends.set(transferId, { name, fileData });
+
+    // Offer packet: [0x01, 0x30, id: u32, size: u64, name_len: u8, name_bytes, 32 bytes sha]
     const offerPacket = new Uint8Array(15 + nameBytes.length + 32);
     const view = new DataView(offerPacket.buffer);
     view.setUint8(0, FILE_PROTOCOL_VERSION);
@@ -257,10 +271,21 @@ export class FileTransferManager {
     offerPacket.set(nameBytes, 15);
     // sha256 bytes remain 0
     this.sendChannelBinary?.(offerPacket);
+  }
 
-    // Stream chunks
+  /**
+   * Streams file chunks across darpan.files
+   */
+  private async streamChunks(transferId: number, name: string, fileData: Uint8Array) {
+    const progress = this.activeTransfers.get(transferId);
+    if (progress) {
+      progress.status = 'in_progress';
+      this.listeners.onProgress?.(progress);
+    }
+
     let offset = 0;
     while (offset < fileData.length) {
+      if (!this.activeTransfers.has(transferId)) return;
       const end = Math.min(offset + CHUNK_SIZE, fileData.length);
       const chunk = fileData.subarray(offset, end);
       const chunkPacket = new Uint8Array(18 + chunk.length);
@@ -275,10 +300,12 @@ export class FileTransferManager {
 
       this.sendChannelBinary?.(chunkPacket);
       offset = end;
-      progress.transferredBytes = offset;
-      progress.progressPercent = Math.min(100, Math.floor((offset / fileData.length) * 100));
-      this.listeners.onProgress?.(progress);
-      await new Promise(r => setTimeout(r, 10)); // throttle to avoid buffer overflow
+      if (progress) {
+        progress.transferredBytes = offset;
+        progress.progressPercent = Math.min(100, Math.floor((offset / fileData.length) * 100));
+        this.listeners.onProgress?.(progress);
+      }
+      await new Promise(r => setTimeout(r, 8)); // gentle throttle to avoid buffer overflow
     }
 
     // Complete packet: [0x01, 0x34, id: u32, 32 bytes sha]
@@ -289,9 +316,12 @@ export class FileTransferManager {
     completeView.setUint32(2, transferId, true);
     this.sendChannelBinary?.(completePacket);
 
-    progress.status = 'completed';
-    progress.progressPercent = 100;
-    this.listeners.onProgress?.(progress);
-    this.listeners.onComplete?.(transferId, name, true);
+    this.pendingSends.delete(transferId);
+    if (progress) {
+      progress.status = 'completed';
+      progress.progressPercent = 100;
+      this.listeners.onProgress?.(progress);
+      this.listeners.onComplete?.(transferId, name, true);
+    }
   }
 }

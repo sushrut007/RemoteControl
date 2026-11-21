@@ -2,8 +2,8 @@ import React from 'react';
 import {
   View,
   Text,
+  Image,
   StyleSheet,
-  TouchableOpacity,
   ScrollView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -18,6 +18,10 @@ export default function HostSessionScreen() {
   const roomId = useSessionStore((s) => s.roomId);
   const members = useSessionStore((s) => s.members);
   const touchIndicators = useSessionStore((s) => s.activeTouchIndicators);
+  const previewBase64 = useSessionStore((s) => s.previewBase64);
+  const streamWidth = useSessionStore((s) => s.streamWidth);
+  const streamHeight = useSessionStore((s) => s.streamHeight);
+  const rtcConnected = useSessionStore((s) => s.rtcConnected);
 
   const desktopPeer = members.find((m) => m.role !== 'host');
 
@@ -34,9 +38,12 @@ export default function HostSessionScreen() {
           <View style={styles.cardHeader}>
             <View>
               <Text style={styles.roomCodeLabel}>Active Room</Text>
-              <Text style={styles.roomCode}>{roomId}</Text>
+              <Text style={styles.roomCode}>{roomId || '---'}</Text>
             </View>
-            <StatusPill status="connected" label="Broadcasting" />
+            <StatusPill
+              status={rtcConnected ? 'connected' : 'connecting'}
+              label={rtcConnected ? 'Streaming Live' : 'Broadcasting'}
+            />
           </View>
 
           <Text style={styles.hintText}>
@@ -44,22 +51,36 @@ export default function HostSessionScreen() {
           </Text>
         </Card>
 
-        {/* Live Touch Feedback Canvas */}
+        {/* Live Screen Preview & Remote Touch Monitor */}
         <Card style={styles.canvasCard}>
-          <Text style={styles.canvasTitle}>Remote Touch Monitor (Desktop Input)</Text>
-          <Text style={styles.canvasSub}>
-            Incoming clicks and swipes from the desktop application appear live on this surface:
-          </Text>
+          <View style={styles.previewHeader}>
+            <Text style={styles.canvasTitle}>Live Screen Broadcast Preview</Text>
+            <Text style={styles.resBadge}>
+              {streamWidth && streamHeight ? `${streamWidth}x${streamHeight}` : 'Capturing'}
+            </Text>
+          </View>
 
           <View style={styles.touchArea}>
-            <Text style={styles.touchAreaHint}>Active Gesture Injection Area</Text>
+            {previewBase64 ? (
+              <Image
+                source={{ uri: previewBase64 }}
+                style={styles.previewImage}
+                resizeMode="contain"
+              />
+            ) : (
+              <View style={styles.previewPlaceholder}>
+                <Text style={styles.touchAreaHint}>Screen capture loop active</Text>
+                <Text style={styles.touchAreaSub}>Frames will render here when captured</Text>
+              </View>
+            )}
 
+            {/* Injected touch ripples overlay */}
             {touchIndicators.map((ind) => (
               <View
                 key={ind.id}
                 style={[
                   styles.ripple,
-                  { left: Math.min(280, Math.max(10, ind.x)), top: Math.min(200, Math.max(10, ind.y)) },
+                  { left: Math.min(260, Math.max(10, ind.x * 0.7)), top: Math.min(320, Math.max(10, ind.y * 0.45)) },
                 ]}
               >
                 <View style={styles.rippleInner} />
@@ -73,23 +94,23 @@ export default function HostSessionScreen() {
           <Text style={styles.peerCardTitle}>Desktop Controller</Text>
           {desktopPeer ? (
             <View style={styles.peerRow}>
-              <View>
+              <View style={styles.peerMeta}>
                 <Text style={styles.peerName}>{desktopPeer.display_name}</Text>
                 <Text style={styles.peerState}>
-                  Control State: {desktopPeer.control_state === 'control_granted' ? 'Allowed' : 'View Only'}
+                  Control: {desktopPeer.control_state === 'control_granted' ? 'Allowed ✓' : 'View Only 👁'}
                 </Text>
               </View>
 
               {desktopPeer.control_state === 'control_granted' ? (
                 <PrimaryButton
-                  title="Revoke Control"
+                  title="Revoke"
                   variant="danger"
                   style={styles.btn}
                   onPress={() => coordinator.revokeControl(desktopPeer.device_id)}
                 />
               ) : (
                 <PrimaryButton
-                  title="Grant Control"
+                  title="Grant"
                   variant="primary"
                   style={styles.btn}
                   onPress={() => coordinator.grantControl(desktopPeer.device_id)}
@@ -97,7 +118,7 @@ export default function HostSessionScreen() {
               )}
             </View>
           ) : (
-            <Text style={styles.mutedText}>No desktop peer has joined yet.</Text>
+            <Text style={styles.mutedText}>Waiting for Desktop peer to join...</Text>
           )}
         </Card>
 
@@ -121,8 +142,7 @@ const styles = StyleSheet.create({
     gap: spacing.lg,
   },
   statusCard: {
-    gap: spacing.md,
-    borderColor: colors.primary,
+    gap: spacing.sm,
   },
   cardHeader: {
     flexDirection: 'row',
@@ -130,44 +150,67 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   roomCodeLabel: {
-    fontSize: typography.fontSizes.xs,
     color: colors.textSecondary,
+    fontSize: typography.fontSizes.xs,
+    textTransform: 'uppercase',
   },
   roomCode: {
-    fontSize: 28,
-    fontWeight: typography.fontWeights.bold,
     color: colors.primary,
+    fontSize: typography.fontSizes.xxl,
+    fontWeight: typography.fontWeights.bold,
     letterSpacing: 2,
   },
   hintText: {
-    fontSize: typography.fontSizes.xs,
-    color: colors.textMuted,
-    lineHeight: 18,
+    color: colors.textSecondary,
+    fontSize: typography.fontSizes.sm,
+    lineHeight: 20,
   },
   canvasCard: {
     gap: spacing.sm,
   },
+  previewHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   canvasTitle: {
+    color: colors.text,
     fontSize: typography.fontSizes.md,
     fontWeight: typography.fontWeights.bold,
-    color: colors.text,
   },
-  canvasSub: {
+  resBadge: {
+    color: colors.primary,
     fontSize: typography.fontSizes.xs,
-    color: colors.textSecondary,
+    fontWeight: typography.fontWeights.semibold,
   },
   touchArea: {
-    height: 240,
-    backgroundColor: '#000000',
+    height: 340,
+    backgroundColor: '#0a0f16',
     borderRadius: borderRadius.md,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
+    overflow: 'hidden',
     justifyContent: 'center',
     alignItems: 'center',
-    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.border,
+    position: 'relative',
+  },
+  previewImage: {
+    width: '100%',
+    height: '100%',
+  },
+  previewPlaceholder: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+    gap: 6,
   },
   touchAreaHint: {
-    color: colors.textDisabled,
+    color: colors.textSecondary,
+    fontSize: typography.fontSizes.sm,
+    fontWeight: typography.fontWeights.semibold,
+  },
+  touchAreaSub: {
+    color: colors.textMuted,
     fontSize: typography.fontSizes.xs,
   },
   ripple: {
@@ -175,40 +218,41 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(0, 173, 181, 0.3)',
+    backgroundColor: 'rgba(0, 173, 181, 0.35)',
     justifyContent: 'center',
     alignItems: 'center',
+    pointerEvents: 'none',
   },
   rippleInner: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
     backgroundColor: colors.primary,
   },
   peerCard: {
     gap: spacing.sm,
   },
   peerCardTitle: {
+    color: colors.text,
     fontSize: typography.fontSizes.md,
     fontWeight: typography.fontWeights.bold,
-    color: colors.text,
   },
   peerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: colors.backgroundInput,
-    padding: spacing.md,
-    borderRadius: borderRadius.md,
+  },
+  peerMeta: {
+    flex: 1,
   },
   peerName: {
+    color: colors.text,
     fontSize: typography.fontSizes.md,
     fontWeight: typography.fontWeights.semibold,
-    color: colors.text,
   },
   peerState: {
-    fontSize: typography.fontSizes.xs,
     color: colors.textSecondary,
+    fontSize: typography.fontSizes.xs,
     marginTop: 2,
   },
   btn: {

@@ -21,7 +21,7 @@ export interface LocalIceEvent {
 }
 
 export interface DarpanNativeListeners {
-  onLocalOffer?: (sdp: string) => void;
+  onLocalOffer?: (sdp: string, targetDeviceId: string) => void;
   onLocalAnswer?: (sdp: string, targetDeviceId: string) => void;
   onLocalIce?: (event: LocalIceEvent) => void;
   onPreviewFrame?: (frame: PreviewFrameEvent) => void;
@@ -53,7 +53,7 @@ class DarpanNativeBridge {
 
     this.subscriptions.push(
       DeviceEventEmitter.addListener('onLocalOffer', (data) => {
-        this.listeners.onLocalOffer?.(data?.sdp);
+        this.listeners.onLocalOffer?.(data?.sdp, data?.targetDeviceId);
       }),
       DeviceEventEmitter.addListener('onLocalAnswer', (data) => {
         this.listeners.onLocalAnswer?.(data?.sdp, data?.targetDeviceId);

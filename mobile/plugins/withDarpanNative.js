@@ -211,7 +211,7 @@ class DarpanWebRtcBridge(
     private val listener: Listener
 ) {
     interface Listener {
-        fun onLocalOffer(sdp: String)
+        fun onLocalOffer(sdp: String, targetDeviceId: String)
         fun onLocalAnswer(sdp: String, targetDeviceId: String)
         fun onLocalIce(targetDeviceId: String, candidate: JSONObject)
         fun onPreviewFrame(base64Jpeg: String, width: Int, height: Int)
@@ -292,16 +292,44 @@ class DarpanWebRtcBridge(
         }
     }
 
+    private val pendingLocalCandidates = mutableListOf<IceCandidate>()
+    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+
     fun startAsClient(targetDeviceId: String) {
         stop()
         isHost = false
         remoteDeviceId = targetDeviceId
         setupPeerConnection(asHost = false)
+        flushLocalCandidates()
     }
 
     fun createOfferToPeer(targetDeviceId: String) {
         remoteDeviceId = targetDeviceId
+        flushLocalCandidates()
         createOffer()
+    }
+
+    private fun flushLocalCandidates() {
+        if (remoteDeviceId.isEmpty()) return
+        for (cand in pendingLocalCandidates) {
+            val json = JSONObject()
+                .put("candidate", cand.sdp)
+                .put("sdpMid", cand.sdpMid)
+                .put("sdpMLineIndex", cand.sdpMLineIndex)
+            handler.post { listener.onLocalIce(remoteDeviceId, json) }
+        }
+        pendingLocalCandidates.clear()
+    }
+
+    private fun flushRemoteCandidates() {
+        for (cand in pendingRemoteCandidates) {
+            try {
+                pc?.addIceCandidate(cand)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Error adding queued remote ICE candidate", e)
+            }
+        }
+        pendingRemoteCandidates.clear()
     }
 
     fun handleRemoteOffer(sdp: String) {
@@ -311,6 +339,7 @@ class DarpanWebRtcBridge(
         val desc = SessionDescription(SessionDescription.Type.OFFER, sdp)
         pc?.setRemoteDescription(object : SdpObserver by simpleSdpObserver("setRemoteOffer") {
             override fun onSetSuccess() {
+                flushRemoteCandidates()
                 createAnswer()
             }
         }, desc)
@@ -318,7 +347,11 @@ class DarpanWebRtcBridge(
 
     fun handleRemoteAnswer(sdp: String) {
         val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        pc?.setRemoteDescription(simpleSdpObserver("setRemoteAnswer"), desc)
+        pc?.setRemoteDescription(object : SdpObserver by simpleSdpObserver("setRemoteAnswer") {
+            override fun onSetSuccess() {
+                flushRemoteCandidates()
+            }
+        }, desc)
     }
 
     fun handleRemoteIce(candidate: JSONObject) {
@@ -328,7 +361,11 @@ class DarpanWebRtcBridge(
                 candidate.optInt("sdpMLineIndex"),
                 candidate.getString("candidate")
             )
-            pc?.addIceCandidate(ice)
+            if (pc?.remoteDescription != null) {
+                pc?.addIceCandidate(ice)
+            } else {
+                pendingRemoteCandidates.add(ice)
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "Error adding remote ICE candidate", e)
         }
@@ -406,7 +443,10 @@ class DarpanWebRtcBridge(
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidate(candidate: IceCandidate?) {
                 candidate ?: return
-                if (remoteDeviceId.isEmpty()) return
+                if (remoteDeviceId.isEmpty()) {
+                    pendingLocalCandidates.add(candidate)
+                    return
+                }
                 val json = JSONObject()
                     .put("candidate", candidate.sdp)
                     .put("sdpMid", candidate.sdpMid)
@@ -587,6 +627,10 @@ class DarpanWebRtcBridge(
             cropped.compress(Bitmap.CompressFormat.JPEG, 70, jpeg)
             cropped.recycle()
 
+            val jpegBytes = jpeg.toByteArray()
+            val base64Jpeg = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+            handler.post { listener.onPreviewFrame(base64Jpeg, captureWidth, captureHeight) }
+
             val packet = ByteArrayOutputStream()
             packet.write("DPJ1".toByteArray())
             packet.write(
@@ -597,9 +641,9 @@ class DarpanWebRtcBridge(
                     ((captureHeight shr 8) and 0xff).toByte()
                 )
             )
-            packet.write(jpeg.toByteArray())
+            packet.write(jpegBytes)
             val ch = previewChannel
-            if (ch != null && ch.state() == DataChannel.State.OPEN) {
+            if (ch != null && ch.state() == DataChannel.State.OPEN && ch.bufferedAmount() < 1024 * 1024) {
                 ch.send(DataChannel.Buffer(ByteBuffer.wrap(packet.toByteArray()), true))
             }
         } catch (e: Throwable) {
@@ -609,7 +653,8 @@ class DarpanWebRtcBridge(
 
     private fun createOffer() {
         val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
         }
         pc?.createOffer(object : SdpObserver by simpleCreateSdpObserver(SessionDescription.Type.OFFER) {}, constraints)
     }
@@ -625,7 +670,7 @@ class DarpanWebRtcBridge(
                 desc ?: return
                 pc?.setLocalDescription(simpleSdpObserver("setLocal"), desc)
                 when (type) {
-                    SessionDescription.Type.OFFER -> handler.post { listener.onLocalOffer(desc.description) }
+                    SessionDescription.Type.OFFER -> handler.post { listener.onLocalOffer(desc.description, remoteDeviceId) }
                     SessionDescription.Type.ANSWER -> handler.post { listener.onLocalAnswer(desc.description, remoteDeviceId) }
                     else -> {}
                 }
@@ -711,9 +756,10 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
 
     private fun initBridge() {
         bridge = DarpanWebRtcBridge(reactContext, object : DarpanWebRtcBridge.Listener {
-            override fun onLocalOffer(sdp: String) {
+            override fun onLocalOffer(sdp: String, targetDeviceId: String) {
                 val params = Arguments.createMap().apply {
                     putString("sdp", sdp)
+                    putString("targetDeviceId", targetDeviceId)
                 }
                 sendEvent("onLocalOffer", params)
             }

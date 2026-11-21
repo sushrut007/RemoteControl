@@ -6,6 +6,7 @@ import {
   StyleSheet,
   LayoutChangeEvent,
   Text,
+  Animated,
 } from 'react-native';
 import { colors, typography } from '../theme';
 import { ControlProtocol, MouseButton } from '../services/protocol/ControlProtocol';
@@ -23,6 +24,30 @@ interface TouchSurfaceProps {
   onCursorChange?: (nx: number, ny: number) => void;
 }
 
+// Memoized screen image display to guarantee zero flickering during cursor moves
+const RemoteScreen = React.memo<{ previewUri: string | null }>(
+  ({ previewUri }) => {
+    if (!previewUri) {
+      return (
+        <View style={styles.placeholder}>
+          <Text style={styles.placeholderTitle}>Waiting for remote screen stream...</Text>
+          <Text style={styles.placeholderSub}>
+            Make sure the host is connected and sharing the screen.
+          </Text>
+        </View>
+      );
+    }
+    return (
+      <Image
+        source={{ uri: previewUri }}
+        style={styles.image}
+        resizeMode="contain"
+      />
+    );
+  },
+  (prev, next) => prev.previewUri === next.previewUri
+);
+
 export const TouchSurface: React.FC<TouchSurfaceProps> = ({
   previewUri,
   streamWidth,
@@ -33,26 +58,26 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
   onSendControlPayload,
   onCursorChange,
 }) => {
-  const [viewWidth, setViewWidth] = useState(0);
-  const [viewHeight, setViewHeight] = useState(0);
+  const [layoutDims, setLayoutDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
 
-  // Virtual cursor position in normalized space [0..65535]
-  const [virtualCursor, setVirtualCursor] = useState<{ nx: number; ny: number }>({
-    nx: 32768,
-    ny: 32768,
-  });
+  // Virtual cursor state stored in ref to prevent re-rendering the Image component on every touch move
+  const cursorPosRef = useRef<{ nx: number; ny: number }>({ nx: 32768, ny: 32768 });
+  const cursorAnim = useRef(new Animated.ValueXY({ x: 200, y: 300 })).current;
 
-  const [directTouchPos, setDirectTouchPos] = useState<{ x: number; y: number } | null>(null);
+  // Direct touch pointer animation values
+  const directTouchAnim = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const directTouchOpacity = useRef(new Animated.Value(0)).current;
 
   const prevTouchRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const touchStartPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const touchStartTime = useRef<number>(0);
   const lastTapTime = useRef<number>(0);
-  const isDraggingRef = useRef<boolean>(false);
   const touchCountRef = useRef<number>(1);
+  const lastMoveSentTime = useRef<number>(0);
 
   // Computes the actual content rectangle with AspectRatio: Fit
   const getContentRect = () => {
+    const { width: viewWidth, height: viewHeight } = layoutDims;
     if (viewWidth <= 0 || viewHeight <= 0 || streamWidth <= 0 || streamHeight <= 0) {
       return { x: 0, y: 0, width: viewWidth, height: viewHeight };
     }
@@ -75,6 +100,22 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
     };
   };
 
+  const updateScreenCursor = (nx: number, ny: number) => {
+    const rect = getContentRect();
+    const screenX = rect.x + (nx / 65535) * rect.width;
+    const screenY = rect.y + (ny / 65535) * rect.height;
+    cursorAnim.setValue({
+      x: Math.max(0, Math.min(layoutDims.width - 16, screenX - 4)),
+      y: Math.max(0, Math.min(layoutDims.height - 16, screenY - 4)),
+    });
+  };
+
+  useEffect(() => {
+    if (layoutDims.width > 0 && layoutDims.height > 0) {
+      updateScreenCursor(cursorPosRef.current.nx, cursorPosRef.current.ny);
+    }
+  }, [layoutDims.width, layoutDims.height]);
+
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => controlEnabled,
@@ -91,8 +132,11 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
 
         if (controlMode === 'direct') {
           const { nx, ny } = mapTouchToNormalized(locationX, locationY);
-          setDirectTouchPos({ x: locationX, y: locationY });
+          cursorPosRef.current = { nx, ny };
+          directTouchAnim.setValue({ x: locationX - 14, y: locationY - 14 });
+          directTouchOpacity.setValue(1);
           onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
+          onCursorChange?.(nx, ny);
         }
       },
 
@@ -111,10 +155,8 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
             // Two-finger scroll
             const scrollDelta = Math.round(-dy * 8);
             if (Math.abs(scrollDelta) > 2) {
-              setVirtualCursor((c) => {
-                onSendControlPayload(ControlProtocol.packMouseWheel(scrollDelta, c.nx, c.ny));
-                return c;
-              });
+              const { nx, ny } = cursorPosRef.current;
+              onSendControlPayload(ControlProtocol.packMouseWheel(scrollDelta, nx, ny));
             }
           } else {
             // Single finger relative cursor movement
@@ -122,19 +164,32 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
             const factorX = (65535 / (rect.width || 400)) * sensitivity;
             const factorY = (65535 / (rect.height || 600)) * sensitivity;
 
-            setVirtualCursor((prev) => {
-              const nx = Math.max(0, Math.min(65535, Math.round(prev.nx + dx * factorX)));
-              const ny = Math.max(0, Math.min(65535, Math.round(prev.ny + dy * factorY)));
+            const prev = cursorPosRef.current;
+            const nx = Math.max(0, Math.min(65535, Math.round(prev.nx + dx * factorX)));
+            const ny = Math.max(0, Math.min(65535, Math.round(prev.ny + dy * factorY)));
+            cursorPosRef.current = { nx, ny };
+
+            updateScreenCursor(nx, ny);
+
+            // Throttle network packet to ~30ms to avoid flooding peer and capture loops
+            const now = Date.now();
+            if (now - lastMoveSentTime.current > 30) {
+              lastMoveSentTime.current = now;
               onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
               onCursorChange?.(nx, ny);
-              return { nx, ny };
-            });
+            }
           }
         } else {
           // Direct touch mode
           const { nx, ny } = mapTouchToNormalized(locationX, locationY);
-          setDirectTouchPos({ x: locationX, y: locationY });
-          onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
+          cursorPosRef.current = { nx, ny };
+          directTouchAnim.setValue({ x: locationX - 14, y: locationY - 14 });
+          const now = Date.now();
+          if (now - lastMoveSentTime.current > 30) {
+            lastMoveSentTime.current = now;
+            onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
+            onCursorChange?.(nx, ny);
+          }
         }
       },
 
@@ -147,43 +202,45 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
           locationY - touchStartPos.current.y
         );
         const touchesCount = touchCountRef.current;
-        setDirectTouchPos(null);
+        directTouchOpacity.setValue(0);
 
         const now = Date.now();
         const isDoubleTap = now - lastTapTime.current < 280;
         lastTapTime.current = now;
 
         if (controlMode === 'trackpad') {
+          const { nx, ny } = cursorPosRef.current;
+          // Send final mouse position
+          onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
+          onCursorChange?.(nx, ny);
+
           if (duration < 280 && moveDist < 12) {
             if (touchesCount >= 2) {
               // Two-finger tap -> Right Click
-              setVirtualCursor((c) => {
-                onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, true, c.nx, c.ny));
-                setTimeout(() => {
-                  onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, false, c.nx, c.ny));
-                }, 40);
-                return c;
-              });
+              onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, true, nx, ny));
+              setTimeout(() => {
+                onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, false, nx, ny));
+              }, 40);
             } else {
               // Single tap -> Left Click
-              setVirtualCursor((c) => {
-                onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, c.nx, c.ny));
-                setTimeout(() => {
-                  onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, c.nx, c.ny));
-                  if (isDoubleTap) {
-                    setTimeout(() => {
-                      onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, c.nx, c.ny));
-                      onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, c.nx, c.ny));
-                    }, 40);
-                  }
-                }, 30);
-                return c;
-              });
+              onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
+              setTimeout(() => {
+                onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
+                if (isDoubleTap) {
+                  setTimeout(() => {
+                    onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
+                    onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
+                  }, 40);
+                }
+              }, 30);
             }
           }
         } else {
           // Direct Touch mode
           const { nx, ny } = mapTouchToNormalized(locationX, locationY);
+          cursorPosRef.current = { nx, ny };
+          onCursorChange?.(nx, ny);
+
           if (duration < 280) {
             onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
             setTimeout(() => {
@@ -208,56 +265,45 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
   ).current;
 
   const handleLayout = (e: LayoutChangeEvent) => {
-    setViewWidth(e.nativeEvent.layout.width);
-    setViewHeight(e.nativeEvent.layout.height);
+    setLayoutDims({
+      width: e.nativeEvent.layout.width,
+      height: e.nativeEvent.layout.height,
+    });
   };
-
-  const rect = getContentRect();
-  const cursorScreenX = rect.x + (virtualCursor.nx / 65535) * rect.width;
-  const cursorScreenY = rect.y + (virtualCursor.ny / 65535) * rect.height;
 
   return (
     <View style={styles.container} onLayout={handleLayout} {...panResponder.panHandlers}>
-      {previewUri ? (
-        <Image
-          source={{ uri: previewUri }}
-          style={styles.image}
-          resizeMode="contain"
-        />
-      ) : (
-        <View style={styles.placeholder}>
-          <Text style={styles.placeholderTitle}>Waiting for remote screen stream...</Text>
-          <Text style={styles.placeholderSub}>
-            Make sure the host is connected and sharing the screen.
-          </Text>
-        </View>
-      )}
+      {/* Remote screen image */}
+      <RemoteScreen previewUri={previewUri} />
 
       {/* Direct touch indicator */}
-      {controlMode === 'direct' && directTouchPos && controlEnabled && (
-        <View
+      {controlMode === 'direct' && controlEnabled && (
+        <Animated.View
+          pointerEvents="none"
           style={[
             styles.touchDot,
-            { left: directTouchPos.x - 14, top: directTouchPos.y - 14 },
+            {
+              opacity: directTouchOpacity,
+              transform: directTouchAnim.getTranslateTransform(),
+            },
           ]}
         />
       )}
 
       {/* Trackpad virtual cursor pointer */}
-      {controlMode === 'trackpad' && controlEnabled && viewWidth > 0 && (
-        <View
+      {controlMode === 'trackpad' && controlEnabled && layoutDims.width > 0 && (
+        <Animated.View
           pointerEvents="none"
           style={[
             styles.cursorContainer,
             {
-              left: Math.max(0, Math.min(viewWidth - 16, cursorScreenX - 4)),
-              top: Math.max(0, Math.min(viewHeight - 16, cursorScreenY - 4)),
+              transform: cursorAnim.getTranslateTransform(),
             },
           ]}
         >
           <View style={styles.cursorArrow} />
           <View style={styles.cursorDot} />
-        </View>
+        </Animated.View>
       )}
     </View>
   );
@@ -293,16 +339,19 @@ const styles = StyleSheet.create({
   },
   touchDot: {
     position: 'absolute',
+    left: 0,
+    top: 0,
     width: 28,
     height: 28,
     borderRadius: 14,
     backgroundColor: 'rgba(0, 173, 181, 0.45)',
     borderWidth: 2,
     borderColor: colors.primary,
-    pointerEvents: 'none',
   },
   cursorContainer: {
     position: 'absolute',
+    left: 0,
+    top: 0,
     width: 20,
     height: 20,
     zIndex: 999,
