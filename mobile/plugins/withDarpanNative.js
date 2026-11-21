@@ -285,7 +285,8 @@ class DarpanWebRtcBridge(
 
             setupPeerConnection(asHost = true)
             createHostChannels()
-            startPreviewCaptureLoop()
+            // NOTE: startPreviewCaptureLoop() is deferred to onIceConnectionChange(CONNECTED)
+            // so that the previewChannel DataChannel is OPEN before frames are sent
         } catch (e: Throwable) {
             Log.e(TAG, "startAsHost failed", e)
             handler.post { listener.onError("MediaProjection error: " + (e.message ?: "Unknown error")) }
@@ -372,16 +373,32 @@ class DarpanWebRtcBridge(
     }
 
     fun sendControlPayload(payload: ByteArray) {
-        val ch = controlChannel ?: return
-        if (ch.state() == DataChannel.State.OPEN) {
-            ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+        handler.post {
+            val ch = controlChannel
+            if (ch != null && ch.state() == DataChannel.State.OPEN) {
+                try {
+                    ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "sendControlPayload failed: \${e.message}")
+                }
+            } else {
+                Log.w(TAG, "sendControlPayload: channel null or not OPEN (state=\${ch?.state()})")
+            }
         }
     }
 
     fun sendFileBinary(payload: ByteArray) {
-        val ch = filesChannel ?: return
-        if (ch.state() == DataChannel.State.OPEN) {
-            ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+        handler.post {
+            val ch = filesChannel
+            if (ch != null && ch.state() == DataChannel.State.OPEN) {
+                try {
+                    ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "sendFileBinary failed: \${e.message}")
+                }
+            } else {
+                Log.w(TAG, "sendFileBinary: channel null or not OPEN (state=\${ch?.state()})")
+            }
         }
     }
 
@@ -430,7 +447,15 @@ class DarpanWebRtcBridge(
                 when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
-                        handler.post { listener.onConnected() }
+                        handler.post {
+                            listener.onConnected()
+                            // Start preview capture only after ICE is connected so the
+                            // previewChannel DataChannel has had time to open
+                            if (isHost && !captureRunning && projection != null) {
+                                Log.i(TAG, "ICE connected - starting preview capture loop")
+                                startPreviewCaptureLoop()
+                            }
+                        }
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED,
                     PeerConnection.IceConnectionState.FAILED -> {
@@ -458,7 +483,10 @@ class DarpanWebRtcBridge(
             override fun onRemoveStream(stream: MediaStream?) {}
             override fun onDataChannel(channel: DataChannel?) {
                 channel ?: return
-                wireDataChannel(channel)
+                // CRITICAL: wireDataChannel must run on main handler thread to safely
+                // set channel references (controlChannel, filesChannel, previewChannel)
+                // that are read on the main thread when JS calls sendControlPayload etc.
+                handler.post { wireDataChannel(channel) }
             }
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
@@ -477,13 +505,32 @@ class DarpanWebRtcBridge(
 
     private fun wireDataChannel(channel: DataChannel?) {
         channel ?: return
-        when (channel.label()) {
+        val label = channel.label()
+        Log.d(TAG, "wireDataChannel: label=\$label isHost=\$isHost state=\${channel.state()}")
+        when (label) {
             "darpan.preview" -> {
                 previewChannel = channel
-                if (!isHost) {
+                if (isHost) {
+                    // Host: start capture loop when previewChannel becomes OPEN
+                    // (mirrors Desktop's previewChannelOpen → maybeStartHostCapture logic)
                     channel.registerObserver(object : DataChannel.Observer {
                         override fun onBufferedAmountChange(amount: Long) {}
-                        override fun onStateChange() {}
+                        override fun onStateChange() {
+                            val state = channel.state()
+                            Log.d(TAG, "previewChannel state -> $state")
+                            if (state == DataChannel.State.OPEN && !captureRunning && projection != null) {
+                                Log.i(TAG, "previewChannel OPEN - starting preview capture loop")
+                                handler.post { startPreviewCaptureLoop() }
+                            }
+                        }
+                        override fun onMessage(buffer: DataChannel.Buffer?) {}
+                    })
+                } else {
+                    channel.registerObserver(object : DataChannel.Observer {
+                        override fun onBufferedAmountChange(amount: Long) {}
+                        override fun onStateChange() {
+                            Log.d(TAG, "previewChannel state -> \${channel.state()}")
+                        }
                         override fun onMessage(buffer: DataChannel.Buffer?) {
                             buffer ?: return
                             val bytes = ByteArray(buffer.data.remaining())
@@ -495,9 +542,12 @@ class DarpanWebRtcBridge(
             }
             "darpan.control" -> {
                 controlChannel = channel
+                Log.d(TAG, "controlChannel assigned, state=\${channel.state()}")
                 channel.registerObserver(object : DataChannel.Observer {
                     override fun onBufferedAmountChange(amount: Long) {}
-                    override fun onStateChange() {}
+                    override fun onStateChange() {
+                        Log.d(TAG, "controlChannel state -> \${channel.state()}")
+                    }
                     override fun onMessage(buffer: DataChannel.Buffer?) {
                         buffer ?: return
                         val bytes = ByteArray(buffer.data.remaining())
@@ -508,9 +558,12 @@ class DarpanWebRtcBridge(
             }
             "darpan.files" -> {
                 filesChannel = channel
+                Log.d(TAG, "filesChannel assigned, state=\${channel.state()}")
                 channel.registerObserver(object : DataChannel.Observer {
                     override fun onBufferedAmountChange(amount: Long) {}
-                    override fun onStateChange() {}
+                    override fun onStateChange() {
+                        Log.d(TAG, "filesChannel state -> \${channel.state()}")
+                    }
                     override fun onMessage(buffer: DataChannel.Buffer?) {
                         buffer ?: return
                         val bytes = ByteArray(buffer.data.remaining())
@@ -537,23 +590,25 @@ class DarpanWebRtcBridge(
         val payloadBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
         handler.post { listener.onControlPayload(payloadBase64) }
 
-        // If phone is host, perform accessibility gesture
+        // If phone is host, perform accessibility gesture (must run on main/handler thread)
         if (isHost && (type == 0x10.toByte() || type == 0x11.toByte())) {
-            val wm = context.getSystemService(WindowManager::class.java)
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm?.defaultDisplay?.getRealMetrics(metrics)
-            val sw = metrics.widthPixels.toFloat()
-            val sh = metrics.heightPixels.toFloat()
+            handler.post {
+                val wm = context.getSystemService(WindowManager::class.java)
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm?.defaultDisplay?.getRealMetrics(metrics)
+                val sw = metrics.widthPixels.toFloat()
+                val sh = metrics.heightPixels.toFloat()
 
-            if (type == 0x11.toByte() && bytes.size >= 8) {
-                val down = bytes[3] != 0.toByte()
-                val nx = (bytes[4].toInt() and 0xff) or ((bytes[5].toInt() and 0xff) shl 8)
-                val ny = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
-                val x = (nx.toFloat() / 65535f) * sw
-                val y = (ny.toFloat() / 65535f) * sh
-                if (!down) {
-                    DarpanAccessibilityService.performClick(x, y)
+                if (type == 0x11.toByte() && bytes.size >= 8) {
+                    val down = bytes[3] != 0.toByte()
+                    val nx = (bytes[4].toInt() and 0xff) or ((bytes[5].toInt() and 0xff) shl 8)
+                    val ny = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
+                    val x = (nx.toFloat() / 65535f) * sw
+                    val y = (ny.toFloat() / 65535f) * sh
+                    if (!down) {
+                        DarpanAccessibilityService.performClick(x, y)
+                    }
                 }
             }
         }
