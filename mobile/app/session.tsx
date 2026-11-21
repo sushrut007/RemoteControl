@@ -4,9 +4,9 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
   Alert,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { colors, spacing, typography, borderRadius } from '../src/theme';
 import { TouchSurface } from '../src/components/TouchSurface';
@@ -18,6 +18,7 @@ import { ControlProtocol, MouseButton, WindowsVK } from '../src/services/protoco
 
 export default function SessionScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [showKeyboard, setShowKeyboard] = useState(false);
 
   const previewBase64 = useSessionStore((s) => s.previewBase64);
@@ -67,9 +68,9 @@ export default function SessionScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Top Floating Control Bar */}
-      <View style={styles.topBar}>
+    <View style={styles.container}>
+      {/* Top Floating Control Bar with safe-area spacing */}
+      <View style={[styles.topBar, { top: Math.max(insets.top, 12) }]}>
         <View style={styles.topBarLeft}>
           <Text style={styles.roomCodeBadge}>Room: {roomId || '---'}</Text>
           <StatusPill
@@ -94,8 +95,8 @@ export default function SessionScreen() {
         />
       </View>
 
-      {/* Bottom Floating Control Bar */}
-      <View style={styles.bottomBar}>
+      {/* Bottom Floating Control Bar with safe-area spacing */}
+      <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         <TouchableOpacity
           style={[styles.toolBtn, isControlGranted && styles.toolBtnActive]}
           onPress={handleToggleControl}
@@ -136,7 +137,7 @@ export default function SessionScreen() {
           onClose={() => setShowKeyboard(false)}
         />
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -147,14 +148,13 @@ const styles = StyleSheet.create({
   },
   topBar: {
     position: 'absolute',
-    top: 10,
     left: 16,
     right: 16,
     zIndex: 100,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(18, 26, 36, 0.85)',
+    backgroundColor: 'rgba(18, 26, 36, 0.90)',
     paddingHorizontal: spacing.md,
     paddingVertical: 8,
     borderRadius: borderRadius.md,
@@ -194,7 +194,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: colors.backgroundElevated,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingTop: spacing.sm,
     gap: spacing.sm,
     borderTopWidth: 1,
     borderColor: colors.border,

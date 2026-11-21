@@ -29,16 +29,22 @@ export interface SettingsState {
   saveCurrentState: () => Promise<void>;
 }
 
-const STORAGE_KEY = '@darpan_settings_v1';
+const STORAGE_KEY = '@darpan_settings_v2';
+
+// Matches Secrets.h and desktop AppSettings defaults exactly
+export const DEFAULT_SIGNALING_URL = 'wss://remotecontrol.sushrutmakes.qzz.io/ws';
+export const DEFAULT_STUN_SERVER = 'stun:stun.l.google.com:19302';
+export const DEFAULT_TURN_SERVER = 'turn:global.relay.metered.ca:80';
+export const DEFAULT_TURN_USERNAME = 'd452e2ad13fac882aee4ea66';
+export const DEFAULT_TURN_PASSWORD = 'YfzuNzZmTunlPAI3';
 
 const DEFAULT_SETTINGS = {
-  deviceName: 'Android Device',
-  // Default to emulator/LAN or local signaling server
-  signalingUrl: 'ws://10.0.2.2:8765',
-  stunUrl: 'stun:stun.l.google.com:19302',
-  turnUrl: '',
-  turnUser: '',
-  turnPass: '',
+  deviceName: 'Darpan Android',
+  signalingUrl: DEFAULT_SIGNALING_URL,
+  stunUrl: DEFAULT_STUN_SERVER,
+  turnUrl: DEFAULT_TURN_SERVER,
+  turnUser: DEFAULT_TURN_USERNAME,
+  turnPass: DEFAULT_TURN_PASSWORD,
   recentRooms: [] as RecentRoom[],
   isAccessibilityGranted: false,
 };
@@ -90,9 +96,20 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const data = await AsyncStorage.getItem(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
+        // Migrate away from old localhost/emulator loopbacks if present
+        let sigUrl = parsed.signalingUrl;
+        if (!sigUrl || sigUrl.includes('10.0.2.2') || sigUrl.includes('127.0.0.1')) {
+          sigUrl = DEFAULT_SIGNALING_URL;
+        }
+
         set((state) => ({
           ...state,
           ...parsed,
+          signalingUrl: sigUrl,
+          stunUrl: parsed.stunUrl || DEFAULT_STUN_SERVER,
+          turnUrl: parsed.turnUrl || DEFAULT_TURN_SERVER,
+          turnUser: parsed.turnUser || DEFAULT_TURN_USERNAME,
+          turnPass: parsed.turnPass || DEFAULT_TURN_PASSWORD,
           recentRooms: Array.isArray(parsed.recentRooms) ? parsed.recentRooms : [],
         }));
       }
