@@ -517,7 +517,7 @@ class DarpanWebRtcBridge(
                 }
                 try {
                     Thread.sleep(100)
-                } catch (_) {}
+                } catch (e: Exception) {}
             }
         }.start()
     }
@@ -615,7 +615,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONObject
 
 class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
-    ReactContextBaseJavaModule(reactContext), ActivityEventListener {
+    ReactContextBaseJavaModule(reactContext) {
 
     companion object {
         const val NAME = "DarpanModule"
@@ -625,8 +625,24 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
     private var bridge: DarpanWebRtcBridge? = null
     private var pendingHostPromise: Promise? = null
 
+    private val activityListener = object : BaseActivityEventListener() {
+        override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            if (requestCode == REQUEST_MEDIA_PROJECTION) {
+                val promise = pendingHostPromise
+                pendingHostPromise = null
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    bridge?.startAsHost(resultCode, data)
+                    promise?.resolve(true)
+                } else {
+                    DarpanScreenCaptureService.stop(reactContext)
+                    promise?.reject("PROJECTION_DENIED", "Screen capture permission was denied")
+                }
+            }
+        }
+    }
+
     init {
-        reactContext.addActivityEventListener(this)
+        reactContext.addActivityEventListener(activityListener)
         initBridge()
     }
 
@@ -810,7 +826,7 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         try {
             val bytes = Base64.decode(base64Payload, Base64.NO_WRAP)
             bridge?.sendControlPayload(bytes)
-        } catch (_) {}
+        } catch (e: Exception) {}
     }
 
     @ReactMethod
@@ -818,7 +834,7 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         try {
             val bytes = Base64.decode(base64Chunk, Base64.NO_WRAP)
             bridge?.sendFileBinary(bytes)
-        } catch (_) {}
+        } catch (e: Exception) {}
     }
 
     @ReactMethod
@@ -839,22 +855,6 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         bridge?.stop()
         DarpanScreenCaptureService.stop(reactContext)
     }
-
-    override fun onActivityResult(activity: Activity?, requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQUEST_MEDIA_PROJECTION) {
-            val promise = pendingHostPromise
-            pendingHostPromise = null
-            if (resultCode == Activity.RESULT_OK && data != null) {
-                bridge?.startAsHost(resultCode, data)
-                promise?.resolve(true)
-            } else {
-                DarpanScreenCaptureService.stop(reactContext)
-                promise?.reject("PROJECTION_DENIED", "Screen capture permission was denied")
-            }
-        }
-    }
-
-    override fun onNewIntent(intent: Intent?) {}
 }
 `;
 
