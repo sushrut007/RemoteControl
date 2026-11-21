@@ -89,26 +89,39 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 class DarpanScreenCaptureService : Service() {
     companion object {
+        private const val TAG = "DarpanCaptureService"
         const val CHANNEL_ID = "darpan_capture_channel"
         const val NOTIFICATION_ID = 4040
         var instance: DarpanScreenCaptureService? = null
             private set
 
-        fun start(context: Context) {
-            val intent = Intent(context, DarpanScreenCaptureService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+        fun start(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context, DarpanScreenCaptureService::class.java).apply {
+                putExtra("resultCode", resultCode)
+                putExtra("data", data)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "startForegroundService failed", e)
             }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, DarpanScreenCaptureService::class.java))
+            try {
+                context.stopService(Intent(context, DarpanScreenCaptureService::class.java))
+            } catch (e: Throwable) {
+                Log.w(TAG, "stopService error", e)
+            }
         }
     }
 
@@ -119,19 +132,23 @@ class DarpanScreenCaptureService : Service() {
         instance = this
         createNotificationChannel()
         val notification = createNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "startForeground in onCreate failed", e)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -251,13 +268,28 @@ class DarpanWebRtcBridge(
     }
 
     fun startAsHost(resultCode: Int, data: Intent) {
-        stop()
-        isHost = true
-        val mgr = context.getSystemService(MediaProjectionManager::class.java)
-        projection = mgr?.getMediaProjection(resultCode, data)
-        setupPeerConnection(asHost = true)
-        createHostChannels()
-        startPreviewCaptureLoop()
+        try {
+            stop()
+            isHost = true
+            val mgr = context.getSystemService(MediaProjectionManager::class.java)
+            projection = mgr?.getMediaProjection(resultCode, data)
+
+            // CRITICAL FOR ANDROID 14+: Register MediaProjection.Callback BEFORE createVirtualDisplay
+            projection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    super.onStop()
+                    Log.i(TAG, "MediaProjection stopped by system")
+                    stop()
+                }
+            }, handler)
+
+            setupPeerConnection(asHost = true)
+            createHostChannels()
+            startPreviewCaptureLoop()
+        } catch (e: Throwable) {
+            Log.e(TAG, "startAsHost failed", e)
+            handler.post { listener.onError("MediaProjection error: " + (e.message ?: "Unknown error")) }
+        }
     }
 
     fun startAsClient(targetDeviceId: String) {
@@ -318,19 +350,25 @@ class DarpanWebRtcBridge(
 
     fun stop() {
         captureRunning = false
-        virtualDisplay?.release()
-        imageReader?.close()
-        projection?.stop()
+        try {
+            virtualDisplay?.release()
+            imageReader?.close()
+            projection?.stop()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Error stopping capture resources", e)
+        }
         virtualDisplay = null
         imageReader = null
         projection = null
-        previewChannel?.close()
-        controlChannel?.close()
-        filesChannel?.close()
+        try {
+            previewChannel?.close()
+            controlChannel?.close()
+            filesChannel?.close()
+            pc?.close()
+        } catch (e: Throwable) {}
         previewChannel = null
         controlChannel = null
         filesChannel = null
-        pc?.close()
         pc = null
     }
 
@@ -482,78 +520,90 @@ class DarpanWebRtcBridge(
     }
 
     private fun startPreviewCaptureLoop() {
-        val wm = context.getSystemService(WindowManager::class.java)
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm?.defaultDisplay?.getRealMetrics(metrics)
-        val screenW = if (metrics.widthPixels > 0) metrics.widthPixels else 720
-        val screenH = if (metrics.heightPixels > 0) metrics.heightPixels else 1280
-        captureWidth = (screenW * 0.5f).toInt().coerceAtMost(1280)
-        captureHeight = (screenH * captureWidth / screenW)
+        try {
+            val wm = context.getSystemService(WindowManager::class.java)
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm?.defaultDisplay?.getRealMetrics(metrics)
+            val screenW = if (metrics.widthPixels > 0) metrics.widthPixels else 720
+            val screenH = if (metrics.heightPixels > 0) metrics.heightPixels else 1280
+            captureWidth = (screenW * 0.5f).toInt().coerceAtMost(1280)
+            captureHeight = (screenH * captureWidth / screenW)
 
-        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
-        virtualDisplay = projection?.createVirtualDisplay(
-            "darpan-capture",
-            captureWidth,
-            captureHeight,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            handler
-        )
-        captureRunning = true
-        Thread {
-            while (captureRunning) {
-                val image = imageReader?.acquireLatestImage()
-                if (image != null) {
+            imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+            virtualDisplay = projection?.createVirtualDisplay(
+                "darpan-capture",
+                captureWidth,
+                captureHeight,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface,
+                null,
+                handler
+            )
+            captureRunning = true
+            Thread {
+                while (captureRunning) {
                     try {
-                        sendPreviewFromImage(image)
+                        val image = imageReader?.acquireLatestImage()
+                        if (image != null) {
+                            try {
+                                sendPreviewFromImage(image)
+                            } catch (e: Throwable) {
+                                Log.w(TAG, "Error sending preview frame", e)
+                            } finally {
+                                image.close()
+                            }
+                        }
                     } catch (e: Throwable) {
-                        Log.w(TAG, "Error sending preview frame", e)
-                    } finally {
-                        image.close()
+                        Log.w(TAG, "ImageReader error", e)
                     }
+                    try {
+                        Thread.sleep(100)
+                    } catch (e: Exception) {}
                 }
-                try {
-                    Thread.sleep(100)
-                } catch (e: Exception) {}
-            }
-        }.start()
+            }.start()
+        } catch (e: Throwable) {
+            Log.e(TAG, "startPreviewCaptureLoop failed", e)
+        }
     }
 
     private fun sendPreviewFromImage(image: android.media.Image) {
-        val plane = image.planes[0]
-        val buffer = plane.buffer
-        val pixelStride = plane.pixelStride
-        val rowStride = plane.rowStride
-        val rowPadding = rowStride - pixelStride * captureWidth
-        val bitmap = Bitmap.createBitmap(
-            captureWidth + rowPadding / pixelStride,
-            captureHeight,
-            Bitmap.Config.ARGB_8888
-        )
-        bitmap.copyPixelsFromBuffer(buffer)
-        val cropped = Bitmap.createBitmap(bitmap, 0, 0, captureWidth, captureHeight)
-        bitmap.recycle()
-        val jpeg = ByteArrayOutputStream()
-        cropped.compress(Bitmap.CompressFormat.JPEG, 72, jpeg)
-        cropped.recycle()
-
-        val packet = ByteArrayOutputStream()
-        packet.write("DPJ1".toByteArray())
-        packet.write(
-            byteArrayOf(
-                (captureWidth and 0xff).toByte(),
-                ((captureWidth shr 8) and 0xff).toByte(),
-                (captureHeight and 0xff).toByte(),
-                ((captureHeight shr 8) and 0xff).toByte()
+        try {
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            val rowPadding = rowStride - pixelStride * captureWidth
+            val bitmap = Bitmap.createBitmap(
+                captureWidth + rowPadding / pixelStride,
+                captureHeight,
+                Bitmap.Config.ARGB_8888
             )
-        )
-        packet.write(jpeg.toByteArray())
-        val ch = previewChannel
-        if (ch != null && ch.state() == DataChannel.State.OPEN) {
-            ch.send(DataChannel.Buffer(ByteBuffer.wrap(packet.toByteArray()), true))
+            bitmap.copyPixelsFromBuffer(buffer)
+            val cropped = Bitmap.createBitmap(bitmap, 0, 0, captureWidth, captureHeight)
+            bitmap.recycle()
+            val jpeg = ByteArrayOutputStream()
+            cropped.compress(Bitmap.CompressFormat.JPEG, 70, jpeg)
+            cropped.recycle()
+
+            val packet = ByteArrayOutputStream()
+            packet.write("DPJ1".toByteArray())
+            packet.write(
+                byteArrayOf(
+                    (captureWidth and 0xff).toByte(),
+                    ((captureWidth shr 8) and 0xff).toByte(),
+                    (captureHeight and 0xff).toByte(),
+                    ((captureHeight shr 8) and 0xff).toByte()
+                )
+            )
+            packet.write(jpeg.toByteArray())
+            val ch = previewChannel
+            if (ch != null && ch.state() == DataChannel.State.OPEN) {
+                ch.send(DataChannel.Buffer(ByteBuffer.wrap(packet.toByteArray()), true))
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "sendPreviewFromImage error", e)
         }
     }
 
@@ -610,6 +660,7 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.provider.Settings
 import android.util.Base64
+import android.util.Log
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONObject
@@ -619,6 +670,7 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
 
     companion object {
         const val NAME = "DarpanModule"
+        private const val TAG = "DarpanNativeModule"
         private const val REQUEST_MEDIA_PROJECTION = 9021
     }
 
@@ -631,8 +683,17 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
                 val promise = pendingHostPromise
                 pendingHostPromise = null
                 if (resultCode == Activity.RESULT_OK && data != null) {
-                    bridge?.startAsHost(resultCode, data)
-                    promise?.resolve(true)
+                    try {
+                        // 1. Start foreground service WITH intent data
+                        DarpanScreenCaptureService.start(reactContext, resultCode, data)
+                        // 2. Start WebRTC host capture
+                        bridge?.startAsHost(resultCode, data)
+                        promise?.resolve(true)
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Failed starting host screen capture", e)
+                        DarpanScreenCaptureService.stop(reactContext)
+                        promise?.reject("START_HOST_ERROR", e.message ?: "Failed to start capture")
+                    }
                 } else {
                     DarpanScreenCaptureService.stop(reactContext)
                     promise?.reject("PROJECTION_DENIED", "Screen capture permission was denied")
@@ -736,8 +797,12 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
             return
         }
         pendingHostPromise = promise
-        DarpanScreenCaptureService.start(reactContext)
-        activity.startActivityForResult(mgr.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+        try {
+            activity.startActivityForResult(mgr.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+        } catch (e: Throwable) {
+            pendingHostPromise = null
+            promise.reject("CAPTURE_INTENT_ERROR", e.message)
+        }
     }
 
     @ReactMethod
@@ -797,8 +862,6 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun sendTouch(action: Int, nx: Int, ny: Int) {
-        // Pack mouse packet:
-        // action 0: move, action 1: down, action 2: up
         val packet = when (action) {
             0 -> byteArrayOf(
                 0x01.toByte(), 0x10.toByte(),
@@ -807,13 +870,13 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
             )
             1 -> byteArrayOf(
                 0x01.toByte(), 0x11.toByte(),
-                0.toByte(), 1.toByte(), // button 0, down=1
+                0.toByte(), 1.toByte(),
                 (nx and 0xff).toByte(), ((nx shr 8) and 0xff).toByte(),
                 (ny and 0xff).toByte(), ((ny shr 8) and 0xff).toByte()
             )
             else -> byteArrayOf(
                 0x01.toByte(), 0x11.toByte(),
-                0.toByte(), 0.toByte(), // button 0, down=0
+                0.toByte(), 0.toByte(),
                 (nx and 0xff).toByte(), ((nx shr 8) and 0xff).toByte(),
                 (ny and 0xff).toByte(), ((ny shr 8) and 0xff).toByte()
             )
