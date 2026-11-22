@@ -60,6 +60,22 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
 }) => {
   const [layoutDims, setLayoutDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
 
+  // Refs for props to guarantee PanResponder callbacks always see the freshest values (fixes stale closure bugs)
+  const controlEnabledRef = useRef(controlEnabled);
+  controlEnabledRef.current = controlEnabled;
+
+  const controlModeRef = useRef(controlMode);
+  controlModeRef.current = controlMode;
+
+  const sensitivityRef = useRef(sensitivity);
+  sensitivityRef.current = sensitivity;
+
+  const onSendControlPayloadRef = useRef(onSendControlPayload);
+  onSendControlPayloadRef.current = onSendControlPayload;
+
+  const onCursorChangeRef = useRef(onCursorChange);
+  onCursorChangeRef.current = onCursorChange;
+
   // Virtual cursor state stored in ref to prevent re-rendering the Image component on every touch move
   const cursorPosRef = useRef<{ nx: number; ny: number }>({ nx: 32768, ny: 32768 });
   const cursorAnim = useRef(new Animated.ValueXY({ x: 200, y: 300 })).current;
@@ -118,11 +134,11 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
 
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => controlEnabled,
-      onMoveShouldSetPanResponder: () => controlEnabled,
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
 
       onPanResponderGrant: (evt) => {
-        if (!controlEnabled) return;
+        if (!controlEnabledRef.current) return;
         const touches = evt.nativeEvent.touches || [];
         touchCountRef.current = touches.length;
         const { locationX, locationY } = evt.nativeEvent;
@@ -130,23 +146,23 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
         touchStartPos.current = { x: locationX, y: locationY };
         prevTouchRef.current = { x: locationX, y: locationY };
 
-        if (controlMode === 'direct') {
+        if (controlModeRef.current === 'direct') {
           const { nx, ny } = mapTouchToNormalized(locationX, locationY);
           cursorPosRef.current = { nx, ny };
           directTouchAnim.setValue({ x: locationX - 14, y: locationY - 14 });
           directTouchOpacity.setValue(1);
-          onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
-          onCursorChange?.(nx, ny);
+          onSendControlPayloadRef.current(ControlProtocol.packMouseMove(nx, ny));
+          onCursorChangeRef.current?.(nx, ny);
         }
       },
 
       onPanResponderMove: (evt) => {
-        if (!controlEnabled) return;
+        if (!controlEnabledRef.current) return;
         const touches = evt.nativeEvent.touches || [];
         touchCountRef.current = Math.max(touchCountRef.current, touches.length);
         const { locationX, locationY } = evt.nativeEvent;
 
-        if (controlMode === 'trackpad') {
+        if (controlModeRef.current === 'trackpad') {
           const dx = locationX - prevTouchRef.current.x;
           const dy = locationY - prevTouchRef.current.y;
           prevTouchRef.current = { x: locationX, y: locationY };
@@ -156,13 +172,14 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
             const scrollDelta = Math.round(-dy * 8);
             if (Math.abs(scrollDelta) > 2) {
               const { nx, ny } = cursorPosRef.current;
-              onSendControlPayload(ControlProtocol.packMouseWheel(scrollDelta, nx, ny));
+              onSendControlPayloadRef.current(ControlProtocol.packMouseWheel(scrollDelta, nx, ny));
             }
           } else {
             // Single finger relative cursor movement
             const rect = getContentRect();
-            const factorX = (65535 / (rect.width || 400)) * sensitivity;
-            const factorY = (65535 / (rect.height || 600)) * sensitivity;
+            const sens = sensitivityRef.current;
+            const factorX = (65535 / (rect.width || 400)) * sens;
+            const factorY = (65535 / (rect.height || 600)) * sens;
 
             const prev = cursorPosRef.current;
             const nx = Math.max(0, Math.min(65535, Math.round(prev.nx + dx * factorX)));
@@ -175,8 +192,8 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
             const now = Date.now();
             if (now - lastMoveSentTime.current > 30) {
               lastMoveSentTime.current = now;
-              onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
-              onCursorChange?.(nx, ny);
+              onSendControlPayloadRef.current(ControlProtocol.packMouseMove(nx, ny));
+              onCursorChangeRef.current?.(nx, ny);
             }
           }
         } else {
@@ -187,14 +204,14 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
           const now = Date.now();
           if (now - lastMoveSentTime.current > 30) {
             lastMoveSentTime.current = now;
-            onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
-            onCursorChange?.(nx, ny);
+            onSendControlPayloadRef.current(ControlProtocol.packMouseMove(nx, ny));
+            onCursorChangeRef.current?.(nx, ny);
           }
         }
       },
 
       onPanResponderRelease: (evt) => {
-        if (!controlEnabled) return;
+        if (!controlEnabledRef.current) return;
         const { locationX, locationY } = evt.nativeEvent;
         const duration = Date.now() - touchStartTime.current;
         const moveDist = Math.hypot(
@@ -208,28 +225,28 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
         const isDoubleTap = now - lastTapTime.current < 280;
         lastTapTime.current = now;
 
-        if (controlMode === 'trackpad') {
+        if (controlModeRef.current === 'trackpad') {
           const { nx, ny } = cursorPosRef.current;
           // Send final mouse position
-          onSendControlPayload(ControlProtocol.packMouseMove(nx, ny));
-          onCursorChange?.(nx, ny);
+          onSendControlPayloadRef.current(ControlProtocol.packMouseMove(nx, ny));
+          onCursorChangeRef.current?.(nx, ny);
 
           if (duration < 280 && moveDist < 12) {
             if (touchesCount >= 2) {
               // Two-finger tap -> Right Click
-              onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, true, nx, ny));
+              onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.RIGHT, true, nx, ny));
               setTimeout(() => {
-                onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, false, nx, ny));
+                onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.RIGHT, false, nx, ny));
               }, 40);
             } else {
               // Single tap -> Left Click
-              onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
+              onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
               setTimeout(() => {
-                onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
+                onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
                 if (isDoubleTap) {
                   setTimeout(() => {
-                    onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
-                    onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
+                    onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
+                    onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
                   }, 40);
                 }
               }, 30);
@@ -239,24 +256,24 @@ export const TouchSurface: React.FC<TouchSurfaceProps> = ({
           // Direct Touch mode
           const { nx, ny } = mapTouchToNormalized(locationX, locationY);
           cursorPosRef.current = { nx, ny };
-          onCursorChange?.(nx, ny);
+          onCursorChangeRef.current?.(nx, ny);
 
           if (duration < 280) {
-            onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
+            onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
             setTimeout(() => {
-              onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
+              onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
               if (isDoubleTap) {
                 setTimeout(() => {
-                  onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
-                  onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
+                  onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, true, nx, ny));
+                  onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.LEFT, false, nx, ny));
                 }, 40);
               }
             }, 30);
           } else if (duration > 550 && moveDist < 10) {
             // Long press -> Right Click
-            onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, true, nx, ny));
+            onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.RIGHT, true, nx, ny));
             setTimeout(() => {
-              onSendControlPayload(ControlProtocol.packMouseButton(MouseButton.RIGHT, false, nx, ny));
+              onSendControlPayloadRef.current(ControlProtocol.packMouseButton(MouseButton.RIGHT, false, nx, ny));
             }, 40);
           }
         }

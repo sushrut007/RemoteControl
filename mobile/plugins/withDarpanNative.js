@@ -285,8 +285,7 @@ class DarpanWebRtcBridge(
 
             setupPeerConnection(asHost = true)
             createHostChannels()
-            // NOTE: startPreviewCaptureLoop() is deferred to onIceConnectionChange(CONNECTED)
-            // so that the previewChannel DataChannel is OPEN before frames are sent
+            startPreviewCaptureLoop()
         } catch (e: Throwable) {
             Log.e(TAG, "startAsHost failed", e)
             handler.post { listener.onError("MediaProjection error: " + (e.message ?: "Unknown error")) }
@@ -708,8 +707,7 @@ class DarpanWebRtcBridge(
 
     private fun createOffer() {
         val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
         }
         pc?.createOffer(object : SdpObserver by simpleCreateSdpObserver(SessionDescription.Type.OFFER) {}, constraints)
     }

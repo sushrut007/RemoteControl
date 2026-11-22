@@ -193,7 +193,7 @@ export class SignalingClient {
           break;
 
         case 'control_request':
-          this.listeners.onControlRequest?.(data.from_device_id, data.display_name || 'Controller');
+          this.listeners.onControlRequest?.(data.device_id || data.from_device_id, data.display_name || 'Controller');
           break;
 
         case 'control_state':

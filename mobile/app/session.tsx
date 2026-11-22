@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -33,6 +33,13 @@ export default function SessionScreen() {
   const roomId = useSessionStore((s) => s.roomId);
 
   const isControlGranted = controlState === 'granted';
+
+  // Automatically request remote control upon joining room so Desktop host can approve right away
+  useEffect(() => {
+    if (!isControlGranted && rtcConnected) {
+      coordinator.requestControl();
+    }
+  }, [rtcConnected, isControlGranted]);
 
   const handleSendControl = (bytes: Uint8Array) => {
     coordinator.sendControlPayload(bytes);
