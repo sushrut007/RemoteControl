@@ -3,10 +3,12 @@
 #include "include/AppConstants.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -219,6 +221,100 @@ void AppSettings::removeRecentRoom(const QString &roomId)
         arr.append(obj);
     }
     QSettings().setValue(QStringLiteral("recentRoomsJson"), QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+QString AppSettings::fileReceiveFolder() const
+{
+    QString folder = QSettings().value(QStringLiteral("fileReceiveFolder")).toString().trimmed();
+    if (folder.isEmpty()) {
+        const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        const QString base = downloads.isEmpty() ? QDir::homePath() : downloads;
+        folder = QDir(base).filePath(QStringLiteral("Darpan"));
+    }
+    QDir().mkpath(folder);
+    return QDir::toNativeSeparators(folder);
+}
+
+void AppSettings::setFileReceiveFolder(const QString &folder)
+{
+    const QString cleaned = folder.trimmed();
+    if (!cleaned.isEmpty()) {
+        QDir().mkpath(cleaned);
+        QSettings().setValue(QStringLiteral("fileReceiveFolder"), QDir::toNativeSeparators(cleaned));
+    }
+}
+
+bool AppSettings::autoSaveToWatchFolder() const
+{
+    return QSettings().value(QStringLiteral("autoSaveToWatchFolder"), true).toBool();
+}
+
+void AppSettings::setAutoSaveToWatchFolder(bool enabled)
+{
+    QSettings().setValue(QStringLiteral("autoSaveToWatchFolder"), enabled);
+}
+
+QVector<TransferHistoryRecord> AppSettings::transferHistory() const
+{
+    QVector<TransferHistoryRecord> out;
+    const QByteArray raw = QSettings().value(QStringLiteral("transferHistoryJson")).toByteArray();
+    if (raw.isEmpty()) {
+        return out;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    if (!doc.isArray()) {
+        return out;
+    }
+    for (const QJsonValue &v : doc.array()) {
+        if (!v.isObject()) {
+            continue;
+        }
+        const QJsonObject obj = v.toObject();
+        TransferHistoryRecord rec;
+        rec.name = obj.value(QStringLiteral("name")).toString();
+        rec.outgoing = obj.value(QStringLiteral("outgoing")).toBool(false);
+        rec.sizeBytes = quint64(obj.value(QStringLiteral("size_bytes")).toDouble(0));
+        rec.speedText = obj.value(QStringLiteral("speed_text")).toString();
+        rec.success = obj.value(QStringLiteral("success")).toBool(false);
+        rec.message = obj.value(QStringLiteral("message")).toString();
+        rec.savedPath = obj.value(QStringLiteral("saved_path")).toString();
+        rec.timestampEpochMs = qint64(obj.value(QStringLiteral("ts_ms")).toDouble(0));
+        if (!rec.name.isEmpty()) {
+            out.append(rec);
+        }
+    }
+    return out;
+}
+
+void AppSettings::addTransferHistory(const TransferHistoryRecord &entry)
+{
+    if (entry.name.isEmpty()) {
+        return;
+    }
+    QVector<TransferHistoryRecord> entries = transferHistory();
+    entries.prepend(entry);
+    while (entries.size() > 50) {
+        entries.removeLast();
+    }
+    QJsonArray arr;
+    for (const TransferHistoryRecord &r : entries) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("name"), r.name);
+        obj.insert(QStringLiteral("outgoing"), r.outgoing);
+        obj.insert(QStringLiteral("size_bytes"), double(r.sizeBytes));
+        obj.insert(QStringLiteral("speed_text"), r.speedText);
+        obj.insert(QStringLiteral("success"), r.success);
+        obj.insert(QStringLiteral("message"), r.message);
+        obj.insert(QStringLiteral("saved_path"), r.savedPath);
+        obj.insert(QStringLiteral("ts_ms"), double(r.timestampEpochMs));
+        arr.append(obj);
+    }
+    QSettings().setValue(QStringLiteral("transferHistoryJson"), QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void AppSettings::clearTransferHistory()
+{
+    QSettings().remove(QStringLiteral("transferHistoryJson"));
 }
 
 void AppSettings::sync()

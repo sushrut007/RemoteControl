@@ -16,10 +16,10 @@ export const StatusPill: React.FC<StatusPillProps> = ({ status, label }) => {
       case 'connecting':
       case 'reconnecting':
       case 'requested':
-        return { bg: colors.warningBg, dot: colors.warning, text: label || 'Connecting...' };
+        return { bg: colors.warningBg, dot: colors.warning, text: label || 'Connecting' };
       case 'disconnected':
       default:
-        return { bg: colors.dangerBg, dot: colors.danger, text: label || 'Disconnected' };
+        return { bg: colors.dangerBg, dot: colors.danger, text: label || 'Offline' };
     }
   };
 
@@ -38,8 +38,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
+    paddingVertical: 3,
     borderRadius: borderRadius.full,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
     gap: 6,
     alignSelf: 'flex-start',
   },

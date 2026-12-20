@@ -1,4 +1,3 @@
-import { ControlProtocol } from '../protocol/ControlProtocol';
 import { PreviewProtocol, PreviewFrame } from '../protocol/PreviewProtocol';
 import { FileTransferManager } from '../fileTransfer/FileTransferManager';
 
@@ -23,44 +22,61 @@ export class WebRtcSession {
   private remoteDeviceId: string = '';
   private isHost: boolean = false;
   private stunUrl: string = 'stun:stun.l.google.com:19302';
+  private turnUrl: string = '';
+  private turnUser: string = '';
+  private turnPass: string = '';
   private isConnected: boolean = false;
 
   constructor(callbacks: WebRtcCallbacks, fileManager?: FileTransferManager) {
     this.callbacks = callbacks;
     this.fileManager = fileManager || new FileTransferManager();
     this.fileManager.setSendBinary(this.sendFilesBinary.bind(this));
+    this.fileManager.setBackpressureProvider(() => this.getFilesBufferedAmount());
   }
 
   get files(): FileTransferManager {
     return this.fileManager;
   }
 
-  configureIce(stunUrl: string) {
-    this.stunUrl = stunUrl || 'stun:stun.l.google.com:19302';
+  get active(): boolean {
+    return this.pc !== null;
   }
 
-  /**
-   * Initializes WebRTC peer connection.
-   * Dynamically loads react-native-webrtc if available in environment.
-   */
+  configureIce(stunUrl: string, turnUrl: string = '', turnUser: string = '', turnPass: string = '') {
+    this.stunUrl = stunUrl || 'stun:stun.l.google.com:19302';
+    this.turnUrl = turnUrl || '';
+    this.turnUser = turnUser || '';
+    this.turnPass = turnPass || '';
+  }
+
+  private buildIceServers(): any[] {
+    const servers: any[] = [{ urls: this.stunUrl }];
+    if (this.turnUrl) {
+      const turn: any = { urls: this.turnUrl };
+      if (this.turnUser) turn.username = this.turnUser;
+      if (this.turnPass) turn.credential = this.turnPass;
+      servers.push(turn);
+    }
+    return servers;
+  }
+
   async initPeerConnection(remoteDeviceId: string, isHost: boolean) {
     this.remoteDeviceId = remoteDeviceId;
     this.isHost = isHost;
     this.cleanup();
 
     try {
-      // Dynamic import of react-native-webrtc if in native runtime
       let RTCPeerConnection: any;
       try {
         const webrtc = require('react-native-webrtc');
         RTCPeerConnection = webrtc.RTCPeerConnection;
       } catch (_) {
-        // Fallback or simulated RTC in pure JS/dev environment
+        // Fallback in pure JS / Jest / web without react-native-webrtc
       }
 
       if (RTCPeerConnection) {
         const config = {
-          iceServers: [{ urls: this.stunUrl }],
+          iceServers: this.buildIceServers(),
         };
         this.pc = new RTCPeerConnection(config);
 
@@ -86,7 +102,6 @@ export class WebRtcSession {
         };
 
         if (this.isHost) {
-          // Host creates data channels
           this.previewChannel = this.pc.createDataChannel('darpan.preview');
           this.controlChannel = this.pc.createDataChannel('darpan.control');
           this.filesChannel = this.pc.createDataChannel('darpan.files');
@@ -99,7 +114,6 @@ export class WebRtcSession {
           await this.pc.setLocalDescription(offer);
           this.callbacks.onLocalOffer(offer.sdp);
         } else {
-          // Client waits for data channels
           this.pc.ondatachannel = (event: any) => {
             const channel = event.channel;
             this.wireDataChannel(channel, channel.label);
@@ -122,9 +136,7 @@ export class WebRtcSession {
       }
     };
 
-    channel.onclose = () => {
-      // Handle channel closure
-    };
+    channel.onclose = () => {};
 
     channel.onmessage = (event: any) => {
       const data = new Uint8Array(event.data);
@@ -183,22 +195,36 @@ export class WebRtcSession {
     }
   }
 
-  sendControlBinary(bytes: Uint8Array) {
+  sendControlBinary(bytes: Uint8Array): boolean {
     if (this.controlChannel && this.controlChannel.readyState === 'open') {
-      this.controlChannel.send(bytes.buffer);
+      this.controlChannel.send(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      return true;
     }
+    return false;
   }
 
-  sendPreviewBinary(bytes: Uint8Array) {
+  sendPreviewBinary(bytes: Uint8Array): boolean {
     if (this.previewChannel && this.previewChannel.readyState === 'open') {
-      this.previewChannel.send(bytes.buffer);
+      this.previewChannel.send(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      return true;
     }
+    return false;
   }
 
-  sendFilesBinary(bytes: Uint8Array) {
+  sendFilesBinary(bytes: Uint8Array): boolean {
     if (this.filesChannel && this.filesChannel.readyState === 'open') {
-      this.filesChannel.send(bytes.buffer);
+      this.filesChannel.send(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      return true;
     }
+    return false;
+  }
+
+  getFilesBufferedAmount(): number {
+    return typeof this.filesChannel?.bufferedAmount === 'number' ? this.filesChannel.bufferedAmount : 0;
+  }
+
+  isFilesChannelOpen(): boolean {
+    return this.filesChannel?.readyState === 'open';
   }
 
   cleanup() {

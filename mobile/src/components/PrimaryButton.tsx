@@ -25,16 +25,16 @@ export const PrimaryButton: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const getBackgroundColor = () => {
-    if (disabled) return colors.border;
+    if (disabled) return colors.backgroundCard;
     switch (variant) {
       case 'primary':
         return colors.primary;
       case 'secondary':
-        return colors.backgroundElevated;
+        return colors.backgroundCard;
       case 'danger':
-        return colors.danger;
+        return colors.dangerBg;
       case 'outline':
-        return 'transparent';
+        return colors.backgroundCard;
     }
   };
 
@@ -43,8 +43,10 @@ export const PrimaryButton: React.FC<ButtonProps> = ({
     switch (variant) {
       case 'primary':
         return colors.primaryText;
+      case 'danger':
+        return '#FCA5A5';
       case 'outline':
-        return colors.primary;
+      case 'secondary':
       default:
         return colors.text;
     }
@@ -52,12 +54,14 @@ export const PrimaryButton: React.FC<ButtonProps> = ({
 
   return (
     <TouchableOpacity
-      activeOpacity={0.8}
+      activeOpacity={0.78}
       disabled={disabled || loading}
       style={[
         styles.button,
         { backgroundColor: getBackgroundColor() },
         variant === 'outline' && styles.outlineBorder,
+        variant === 'danger' && styles.dangerBorder,
+        disabled && styles.disabledBorder,
         style,
       ]}
       {...props}
@@ -67,7 +71,9 @@ export const PrimaryButton: React.FC<ButtonProps> = ({
       ) : (
         <>
           {icon}
-          <Text style={[styles.text, { color: getTextColor() }]}>{title}</Text>
+          <Text style={[styles.text, { color: getTextColor() }]} numberOfLines={1}>
+            {title}
+          </Text>
         </>
       )}
     </TouchableOpacity>
@@ -80,13 +86,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.sm,
-    height: 48,
+    height: 44,
     borderRadius: borderRadius.md,
     paddingHorizontal: spacing.lg,
   },
   outlineBorder: {
-    borderWidth: 1.5,
-    borderColor: colors.primary,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  dangerBorder: {
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  disabledBorder: {
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   text: {
     fontSize: typography.fontSizes.md,

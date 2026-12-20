@@ -17,11 +17,14 @@
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QSplitter>
@@ -30,6 +33,24 @@
 #include <QVBoxLayout>
 
 namespace {
+
+QIcon tintedSvgIcon(const QString &resPath, const QColor &color, int size = 16)
+{
+    QIcon base(resPath);
+    QPixmap src = base.pixmap(size, size);
+    if (src.isNull()) {
+        return {};
+    }
+    QPixmap tinted(src.size());
+    tinted.setDevicePixelRatio(src.devicePixelRatio());
+    tinted.fill(Qt::transparent);
+    QPainter painter(&tinted);
+    painter.drawPixmap(0, 0, src);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(tinted.rect(), color);
+    painter.end();
+    return QIcon(tinted);
+}
 
 QWidget *wrapCard(QWidget *inner)
 {
@@ -126,9 +147,18 @@ DarpanMainWindow::DarpanMainWindow(QWidget *parent)
     connect(m_toggleScreenShareBtn, &QPushButton::clicked, m_coordinator,
             &darpan::SessionCoordinator::toggleHostScreenSharing);
     connect(m_fullscreenVideoBtn, &QPushButton::clicked, m_videoWidget, &VideoDisplayWidget::toggleFullscreen);
+    connect(m_detachVideoBtn, &QPushButton::clicked, m_videoWidget, &VideoDisplayWidget::toggleDetached);
     connect(m_videoWidget, &VideoDisplayWidget::fullscreenChanged, this, [this](bool active) {
         if (m_fullscreenVideoBtn) {
-            m_fullscreenVideoBtn->setText(active ? tr("Exit full screen (Esc)") : tr("Full screen view"));
+            m_fullscreenVideoBtn->setText(active ? tr("Exit full screen (Esc)") : tr("Full screen"));
+        }
+    });
+    connect(m_videoWidget, &VideoDisplayWidget::detachedChanged, this, [this](bool detached) {
+        if (m_detachVideoBtn) {
+            m_detachVideoBtn->setText(detached ? tr("Re-attach preview") : tr("Detach (Always on top)"));
+        }
+        if (m_detachedPlaceholder) {
+            m_detachedPlaceholder->setVisible(detached);
         }
     });
     connect(m_fileTransferPanel, &FileTransferPanel::cancelRequested, m_coordinator,
@@ -172,6 +202,9 @@ void DarpanMainWindow::setRoomHostUi(bool isHost)
     m_revokeControlBtn->setVisible(isHost);
     if (m_fullscreenVideoBtn) {
         m_fullscreenVideoBtn->setVisible(!isHost);
+    }
+    if (m_detachVideoBtn) {
+        m_detachVideoBtn->setVisible(true);
     }
     m_videoWidget->setPreviewMode(isHost ? VideoDisplayWidget::PreviewMode::HostLocal
                                          : VideoDisplayWidget::PreviewMode::RemotePeer);
@@ -315,6 +348,7 @@ void DarpanMainWindow::showRoomPage(const QString &roomId, bool isHost)
 
 void DarpanMainWindow::showHomePages()
 {
+    m_videoWidget->exitDetachedIfActive();
     m_videoWidget->exitFullscreenIfActive();
     m_stack->setCurrentIndex(0);
     m_videoWidget->setPreviewMode(VideoDisplayWidget::PreviewMode::RemotePeer);
@@ -324,6 +358,12 @@ void DarpanMainWindow::showHomePages()
     }
     if (m_fullscreenVideoBtn) {
         m_fullscreenVideoBtn->setVisible(false);
+    }
+    if (m_detachVideoBtn) {
+        m_detachVideoBtn->setVisible(false);
+    }
+    if (m_detachedPlaceholder) {
+        m_detachedPlaceholder->setVisible(false);
     }
     if (m_navGroup && m_navGroup->button(0)) {
         m_navGroup->button(0)->setChecked(true);
@@ -347,7 +387,7 @@ void DarpanMainWindow::setRoomMembers(const QVector<RoomMemberInfo> &members, co
                                  .arg(member.displayName, member.role, control);
         auto *item = new QListWidgetItem(line);
         if (member.deviceId == selfDeviceId) {
-            item->setForeground(QColor(QStringLiteral("#2dd4bf")));
+            item->setForeground(QColor(QStringLiteral("#60a5fa")));
         }
         m_memberList->addItem(item);
     }
@@ -386,15 +426,19 @@ QWidget *DarpanMainWindow::buildNavRail(QButtonGroup *group, QStackedWidget *sta
 
     const struct NavItem {
         const char *label;
+        const char *iconRes;
         int index;
     } items[] = {
-        {QT_TR_NOOP("Host session"), 0},
-        {QT_TR_NOOP("Join session"), 1},
-        {QT_TR_NOOP("Settings"), 2},
+        {QT_TR_NOOP("Host session"), ":/assets/icons/cast.svg", 0},
+        {QT_TR_NOOP("Join session"), ":/assets/icons/login.svg", 1},
+        {QT_TR_NOOP("Settings"), ":/assets/icons/settings.svg", 2},
     };
 
+    const QColor navIconColor(QStringLiteral("#a1a1aa"));
     for (const NavItem &item : items) {
         auto *btn = new QPushButton(tr(item.label));
+        btn->setIcon(tintedSvgIcon(QLatin1String(item.iconRes), navIconColor, 16));
+        btn->setIconSize(QSize(16, 16));
         btn->setProperty("nav", true);
         btn->setCheckable(true);
         group->addButton(btn, item.index);
@@ -560,14 +604,16 @@ QWidget *DarpanMainWindow::buildPageRoom()
     title->setObjectName(QStringLiteral("PageTitle"));
     m_roomCodeLabel = new QLabel(QStringLiteral("------"));
     m_roomCodeLabel->setObjectName(QStringLiteral("BrandTitle"));
-    m_copyRoomCodeBtn = new QPushButton(tr("Copy room code"));
+    m_copyRoomCodeBtn = new QPushButton(tr("Copy code"));
     m_copyRoomCodeBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_copyRoomCodeBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/content_copy.svg"), QColor(QStringLiteral("#fafafa")), 14));
     m_roomConnectionLabel = new QLabel(tr("Connection: idle"));
     m_roomConnectionLabel->setObjectName(QStringLiteral("PageSubtitle"));
 
     m_memberList = new QListWidget;
     m_leaveRoomBtn = new QPushButton(tr("Leave room"));
     m_leaveRoomBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_leaveRoomBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/power_settings_new.svg"), QColor(QStringLiteral("#fca5a5")), 14));
     m_reconnectSignalBtn = new QPushButton(tr("Reconnect signaling"));
     m_reconnectSignalBtn->setObjectName(QStringLiteral("SecondaryButton"));
     m_reconnectPeerBtn = new QPushButton(tr("Reconnect video"));
@@ -578,10 +624,12 @@ QWidget *DarpanMainWindow::buildPageRoom()
     m_captureBackendLabel->setObjectName(QStringLiteral("PageSubtitle"));
     m_requestControlBtn = new QPushButton(tr("Request control"));
     m_requestControlBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_requestControlBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/gamepad.svg"), QColor(QStringLiteral("#fafafa")), 14));
     m_revokeControlBtn = new QPushButton(tr("Revoke control"));
     m_revokeControlBtn->setObjectName(QStringLiteral("SecondaryButton"));
     m_sendFileBtn = new QPushButton(tr("Send file…"));
     m_sendFileBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_sendFileBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/attach_file.svg"), QColor(QStringLiteral("#fafafa")), 14));
     m_toggleScreenShareBtn = new QPushButton(tr("Stop screen sharing"));
     m_toggleScreenShareBtn->setObjectName(QStringLiteral("DangerButton"));
     m_toggleScreenShareBtn->setVisible(false);
@@ -610,16 +658,50 @@ QWidget *DarpanMainWindow::buildPageRoom()
     sidePanelLayout->setSpacing(10);
     sidePanelLayout->addLayout(left);
 
-    m_fullscreenVideoBtn = new QPushButton(tr("Full screen view"));
+    m_fullscreenVideoBtn = new QPushButton(tr("Full screen"));
     m_fullscreenVideoBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_fullscreenVideoBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/fullscreen.svg"), QColor(QStringLiteral("#fafafa")), 14));
     m_fullscreenVideoBtn->setVisible(false);
+
+    m_detachVideoBtn = new QPushButton(tr("Detach (Always on top)"));
+    m_detachVideoBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_detachVideoBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/monitor.svg"), QColor(QStringLiteral("#fafafa")), 14));
+    m_detachVideoBtn->setVisible(false);
 
     m_videoWidget = new VideoDisplayWidget;
     m_videoPanel = new QWidget;
     auto *videoColumn = new QVBoxLayout(m_videoPanel);
     videoColumn->setContentsMargins(0, 0, 0, 0);
     videoColumn->setSpacing(8);
-    videoColumn->addWidget(m_fullscreenVideoBtn);
+
+    auto *videoToolbar = new QHBoxLayout;
+    videoToolbar->setContentsMargins(0, 0, 0, 0);
+    videoToolbar->setSpacing(8);
+    videoToolbar->addStretch();
+    videoToolbar->addWidget(m_detachVideoBtn);
+    videoToolbar->addWidget(m_fullscreenVideoBtn);
+    videoColumn->addLayout(videoToolbar);
+
+    m_detachedPlaceholder = new QFrame;
+    m_detachedPlaceholder->setObjectName(QStringLiteral("SubCard"));
+    m_detachedPlaceholder->setVisible(false);
+    auto *phLay = new QVBoxLayout(m_detachedPlaceholder);
+    phLay->setAlignment(Qt::AlignCenter);
+    phLay->setSpacing(10);
+    auto *phTitle = new QLabel(tr("Preview detached in floating always-on-top window"));
+    phTitle->setObjectName(QStringLiteral("PageTitle"));
+    phTitle->setAlignment(Qt::AlignCenter);
+    auto *phSub = new QLabel(tr("Resize any edge or corner to scale cleanly while preserving aspect ratio."));
+    phSub->setObjectName(QStringLiteral("PageSubtitle"));
+    phSub->setAlignment(Qt::AlignCenter);
+    auto *reattachBtn = new QPushButton(tr("Re-attach preview"));
+    reattachBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    connect(reattachBtn, &QPushButton::clicked, m_videoWidget, &VideoDisplayWidget::exitDetachedIfActive);
+    phLay->addWidget(phTitle);
+    phLay->addWidget(phSub);
+    phLay->addWidget(reattachBtn, 0, Qt::AlignCenter);
+
+    videoColumn->addWidget(m_detachedPlaceholder, 1);
     videoColumn->addWidget(m_videoWidget, 1);
 
     m_roomSessionTabs = new QTabWidget;

@@ -25,22 +25,18 @@ export const Card: React.FC<CardProps> = ({ children, style, variant = 'default'
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: colors.backgroundCard,
+    backgroundColor: colors.backgroundElevated,
     borderRadius: borderRadius.lg,
     padding: spacing.lg,
     borderWidth: 1,
     borderColor: colors.border,
   },
   elevated: {
-    backgroundColor: colors.backgroundElevated,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
+    backgroundColor: colors.backgroundCard,
+    borderColor: colors.borderLight,
   },
   outlined: {
-    backgroundColor: 'transparent',
-    borderColor: colors.borderLight,
+    backgroundColor: colors.backgroundInput,
+    borderColor: colors.border,
   },
 });

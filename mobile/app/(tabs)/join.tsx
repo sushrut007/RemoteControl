@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   Alert,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, borderRadius } from '../../src/theme';
 import { Card, PrimaryButton, AppHeader, StatusPill } from '../../src/components';
 import { useSessionStore } from '../../src/store/sessionStore';
@@ -20,21 +21,39 @@ export default function JoinTab() {
   const [roomId, setRoomId] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
+  const awaitingJoinRef = useRef(false);
 
   const signalingStatus = useSessionStore((s) => s.signalingStatus);
   const activeRoomId = useSessionStore((s) => s.roomId);
   const role = useSessionStore((s) => s.role);
   const rtcConnected = useSessionStore((s) => s.rtcConnected);
+  const lastError = useSessionStore((s) => s.lastError);
 
   const recentRooms = useSettingsStore((s) => s.recentRooms);
   const removeRecentRoom = useSettingsStore((s) => s.removeRecentRoom);
 
   const isConnectedToRoom = Boolean(activeRoomId && role === 'controller');
 
+  useEffect(() => {
+    if (awaitingJoinRef.current && isConnectedToRoom) {
+      awaitingJoinRef.current = false;
+      setLoading(false);
+      router.push('/session');
+    }
+  }, [isConnectedToRoom, router]);
+
+  useEffect(() => {
+    if (awaitingJoinRef.current && lastError) {
+      awaitingJoinRef.current = false;
+      setLoading(false);
+      Alert.alert('Unable to Join Room', lastError);
+    }
+  }, [lastError]);
+
   const handleJoin = (targetRoomId?: string, targetPin?: string) => {
     const code = (targetRoomId || roomId).trim().toUpperCase();
     if (code.length < 4) {
-      Alert.alert('Invalid Code', 'Please enter a valid 5-6 character Room Code.');
+      Alert.alert('Invalid Code', 'Please enter a valid 5–6 character Room Code.');
       return;
     }
 
@@ -44,12 +63,8 @@ export default function JoinTab() {
     }
 
     setLoading(true);
+    awaitingJoinRef.current = true;
     coordinator.joinRoom(code, targetPin || (pin ? pin.trim() : undefined));
-
-    setTimeout(() => {
-      setLoading(false);
-      router.push('/session');
-    }, 800);
   };
 
   return (
@@ -61,7 +76,6 @@ export default function JoinTab() {
       />
 
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Active Session Shortcut */}
         {isConnectedToRoom && (
           <Card variant="elevated" style={styles.activeBanner}>
             <View style={styles.bannerHeader}>
@@ -74,17 +88,16 @@ export default function JoinTab() {
               <StatusPill status={rtcConnected ? 'connected' : 'connecting'} />
             </View>
             <PrimaryButton
-              title="Open Remote Desktop Screen"
+              title="Open Remote Desktop"
               onPress={() => router.push('/session')}
             />
           </Card>
         )}
 
-        {/* Join Form */}
         <Card style={styles.card}>
           <Text style={styles.cardTitle}>Join Desktop Room</Text>
           <Text style={styles.cardDesc}>
-            Enter the Room Code shown on your Darpan Desktop app to view and control the PC screen.
+            Enter the room code displayed on Darpan Desktop to view and control the PC.
           </Text>
 
           <View style={styles.inputGroup}>
@@ -122,7 +135,6 @@ export default function JoinTab() {
           />
         </Card>
 
-        {/* Recent Rooms */}
         {recentRooms.length > 0 && (
           <View style={styles.recentSection}>
             <Text style={styles.recentTitle}>Recent Rooms</Text>
@@ -141,7 +153,7 @@ export default function JoinTab() {
                   style={styles.removeBtn}
                   onPress={() => removeRecentRoom(room.roomId)}
                 >
-                  <Text style={styles.removeText}>✕</Text>
+                  <Ionicons name="close-outline" size={18} color={colors.textMuted} />
                 </TouchableOpacity>
               </View>
             ))}
@@ -163,7 +175,7 @@ const styles = StyleSheet.create({
   },
   activeBanner: {
     gap: spacing.md,
-    borderColor: colors.primary,
+    borderColor: colors.borderLight,
   },
   bannerHeader: {
     flexDirection: 'row',
@@ -172,7 +184,7 @@ const styles = StyleSheet.create({
   },
   bannerTitle: {
     fontSize: typography.fontSizes.lg,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
     color: colors.text,
   },
   bannerSub: {
@@ -185,7 +197,7 @@ const styles = StyleSheet.create({
   },
   cardTitle: {
     fontSize: typography.fontSizes.xl,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
     color: colors.text,
   },
   cardDesc: {
@@ -201,19 +213,20 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   roomCodeInput: {
-    height: 52,
+    height: 50,
     backgroundColor: colors.backgroundInput,
     borderRadius: borderRadius.md,
     borderWidth: 1,
     borderColor: colors.border,
     paddingHorizontal: spacing.md,
-    color: colors.primary,
-    fontSize: 22,
+    color: colors.text,
+    fontSize: 20,
     fontWeight: typography.fontWeights.bold,
-    letterSpacing: 2,
+    letterSpacing: 3,
+    fontVariant: ['tabular-nums'],
   },
   input: {
-    height: 48,
+    height: 46,
     backgroundColor: colors.backgroundInput,
     borderRadius: borderRadius.md,
     borderWidth: 1,
@@ -223,15 +236,17 @@ const styles = StyleSheet.create({
     fontSize: typography.fontSizes.md,
   },
   joinBtn: {
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
   },
   recentSection: {
     gap: spacing.sm,
   },
   recentTitle: {
-    fontSize: typography.fontSizes.md,
+    fontSize: typography.fontSizes.xs,
     fontWeight: typography.fontWeights.semibold,
-    color: colors.textSecondary,
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   recentItem: {
     flexDirection: 'row',
@@ -248,18 +263,15 @@ const styles = StyleSheet.create({
   },
   recentCode: {
     fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
     color: colors.text,
+    fontVariant: ['tabular-nums'],
   },
   recentDate: {
     fontSize: typography.fontSizes.xs,
     color: colors.textMuted,
   },
   removeBtn: {
-    padding: spacing.sm,
-  },
-  removeText: {
-    color: colors.textMuted,
-    fontSize: typography.fontSizes.md,
+    padding: spacing.xs,
   },
 });

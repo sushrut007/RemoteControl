@@ -11,7 +11,9 @@
 #include "Ui/FileTransferPanel.h"
 #include "darpan.h"
 
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QTimer>
 
@@ -404,18 +406,45 @@ void SessionCoordinator::wireUi()
 
     auto *files = m_rtc->fileTransfer();
     auto *panel = m_window->fileTransferPanel();
+    connect(panel, &FileTransferPanel::sendFileRequested, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(m_window, tr("Send file"));
+        if (!path.isEmpty()) {
+            sendFile(path);
+        }
+    });
     connect(files, &webrtc::FileTransferManager::incomingOffer, this,
             [this, files, panel](uint32_t id, const QString &name, quint64 size, const QByteArray &) {
                 QMessageBox::StandardButton reply;
                 reply = QMessageBox::question(m_window, tr("Incoming file"),
                                               tr("Do you want to receive '%1' (%2 bytes)?").arg(name).arg(size),
-                                              QMessageBox::Yes|QMessageBox::No);
+                                              QMessageBox::Yes | QMessageBox::No);
                 if (reply == QMessageBox::Yes) {
-                    const QString savePath = QFileDialog::getSaveFileName(m_window, tr("Save incoming file"), name);
+                    const QString watchDir = AppSettings::instance().fileReceiveFolder();
+                    QDir().mkpath(watchDir);
+                    QString savePath;
+                    if (AppSettings::instance().autoSaveToWatchFolder()) {
+                        const QFileInfo orig(name);
+                        const QString base = orig.completeBaseName().isEmpty() ? QStringLiteral("received") : orig.completeBaseName();
+                        const QString ext = orig.suffix();
+                        savePath = QDir(watchDir).filePath(orig.fileName());
+                        int counter = 1;
+                        while (QFileInfo::exists(savePath)) {
+                            const QString numbered = ext.isEmpty()
+                                ? QStringLiteral("%1 (%2)").arg(base).arg(counter)
+                                : QStringLiteral("%1 (%2).%3").arg(base).arg(counter).arg(ext);
+                            savePath = QDir(watchDir).filePath(numbered);
+                            ++counter;
+                        }
+                    } else {
+                        savePath = QFileDialog::getSaveFileName(
+                            m_window, tr("Save incoming file"), QDir(watchDir).filePath(name));
+                    }
+
                     if (savePath.isEmpty()) {
                         files->rejectIncoming(id);
                         panel->finishTransfer(id, false, tr("Declined"));
                     } else {
+                        panel->setTransferPath(id, savePath);
                         files->acceptIncoming(id, savePath);
                     }
                 } else {

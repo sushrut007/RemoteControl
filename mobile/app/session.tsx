@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, borderRadius } from '../src/theme';
 import { TouchSurface, ControlInputMode } from '../src/components/TouchSurface';
 import { VirtualKeyboard } from '../src/components/VirtualKeyboard';
@@ -20,7 +21,8 @@ export default function SessionScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [showKeyboard, setShowKeyboard] = useState(false);
-  const [controlMode, setControlMode] = useState<ControlInputMode>('trackpad');
+  const [controlsCollapsed, setControlsCollapsed] = useState(false);
+  const [controlMode, setControlMode] = useState<ControlInputMode>('direct');
   const [sensitivity, setSensitivity] = useState<number>(1.35);
 
   const cursorRef = useRef<{ nx: number; ny: number }>({ nx: 32768, ny: 32768 });
@@ -34,7 +36,6 @@ export default function SessionScreen() {
 
   const isControlGranted = controlState === 'granted';
 
-  // Automatically request remote control upon joining room so Desktop host can approve right away
   useEffect(() => {
     if (!isControlGranted && rtcConnected) {
       coordinator.requestControl();
@@ -64,10 +65,11 @@ export default function SessionScreen() {
       return;
     }
     const { nx, ny } = cursorRef.current;
+    handleSendControl(ControlProtocol.packMouseMove(nx, ny));
     handleSendControl(ControlProtocol.packMouseButton(button, true, nx, ny));
     setTimeout(() => {
       handleSendControl(ControlProtocol.packMouseButton(button, false, nx, ny));
-    }, 40);
+    }, 35);
   };
 
   const handleScroll = (delta: number) => {
@@ -88,7 +90,7 @@ export default function SessionScreen() {
   };
 
   const toggleControlMode = () => {
-    setControlMode((m) => (m === 'trackpad' ? 'direct' : 'trackpad'));
+    setControlMode((m) => (m === 'direct' ? 'trackpad' : 'direct'));
   };
 
   const handleSendKey = (down: boolean, vk: number, extended: boolean = false) => {
@@ -103,22 +105,33 @@ export default function SessionScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Top Floating Header with safe-area spacing */}
-      <View style={[styles.topBar, { top: Math.max(insets.top, 12) }]}>
-        <View style={styles.topBarLeft}>
-          <Text style={styles.roomCodeBadge}>Room: {roomId || '---'}</Text>
-          <StatusPill
-            status={rtcConnected ? (isControlGranted ? 'granted' : 'connected') : 'connecting'}
-            label={isControlGranted ? 'Controlling' : rtcConnected ? 'View Only' : 'Connecting...'}
-          />
+      {!controlsCollapsed && (
+        <View style={[styles.topBar, { paddingTop: Math.max(insets.top, 6) }]}>
+          <View style={styles.topBarLeft}>
+            <Text style={styles.roomCodeBadge}>{roomId || '---'}</Text>
+            <StatusPill
+              status={rtcConnected ? (isControlGranted ? 'granted' : 'connected') : 'connecting'}
+              label={isControlGranted ? 'Controlling' : rtcConnected ? 'View Only' : 'Connecting'}
+            />
+          </View>
+
+          <View style={styles.topBarRight}>
+            <TouchableOpacity onPress={() => router.push('/(tabs)/files')} style={styles.barBtn}>
+              <Ionicons name="folder-outline" size={14} color={colors.textSecondary} />
+              <Text style={styles.barBtnText}>Files</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setControlsCollapsed(true)} style={styles.barBtn}>
+              <Ionicons name="expand-outline" size={14} color={colors.textSecondary} />
+              <Text style={styles.barBtnText}>Hide</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={handleLeaveSession} style={styles.exitBtn}>
+              <Ionicons name="close-outline" size={15} color="#FCA5A5" />
+              <Text style={styles.exitText}>Exit</Text>
+            </TouchableOpacity>
+          </View>
         </View>
+      )}
 
-        <TouchableOpacity onPress={handleLeaveSession} style={styles.exitBtn}>
-          <Text style={styles.exitText}>Exit Room</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Interactive Remote Desktop Display with Trackpad / Direct Touch */}
       <View style={styles.canvasContainer}>
         <TouchSurface
           previewUri={previewBase64}
@@ -130,84 +143,95 @@ export default function SessionScreen() {
           onSendControlPayload={handleSendControl}
           onCursorChange={handleCursorChange}
         />
-      </View>
 
-      {/* Bottom Floating Control Deck with safe-area spacing */}
-      <View style={[styles.bottomDeck, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-        {/* Row 1: Session Controls & Input Mode */}
-        <View style={styles.deckRow}>
+        {controlsCollapsed && (
           <TouchableOpacity
-            style={[styles.toolBtn, isControlGranted && styles.toolBtnActive, styles.flexBtn]}
-            onPress={handleToggleControl}
+            onPress={() => setControlsCollapsed(false)}
+            style={[styles.restorePill, { top: Math.max(insets.top, 8) }]}
           >
-            <Text style={[styles.toolBtnText, isControlGranted && styles.toolBtnTextActive]} numberOfLines={1}>
-              {isControlGranted ? '✓ Granted' : '✋ Request Control'}
-            </Text>
+            <Ionicons name="contract-outline" size={14} color={colors.text} />
+            <Text style={styles.restoreText}>Controls</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.toolBtn, styles.modeBtn]}
-            onPress={toggleControlMode}
-          >
-            <Text style={styles.toolBtnText}>
-              {controlMode === 'trackpad' ? '🖱 Trackpad' : '👆 Direct Touch'}
-            </Text>
-          </TouchableOpacity>
-
-          {controlMode === 'trackpad' && (
-            <TouchableOpacity
-              style={[styles.toolBtn, styles.miniBtn]}
-              onPress={cycleSensitivity}
-            >
-              <Text style={styles.toolBtnText}>{sensitivity.toFixed(1)}x</Text>
-            </TouchableOpacity>
-          )}
-
-          <TouchableOpacity
-            style={[styles.toolBtn, showKeyboard && styles.toolBtnActive]}
-            onPress={() => setShowKeyboard(!showKeyboard)}
-          >
-            <Text style={[styles.toolBtnText, showKeyboard && styles.toolBtnTextActive]}>
-              ⌨ Keys
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Row 2: Dedicated Mouse Controls (Click & Scroll) */}
-        {isControlGranted && (
-          <View style={styles.deckRow}>
-            <TouchableOpacity
-              style={[styles.toolBtn, styles.flexBtn]}
-              onPress={() => handleQuickClick(MouseButton.LEFT)}
-            >
-              <Text style={styles.toolBtnText}>Left Click</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.toolBtn, styles.flexBtn]}
-              onPress={() => handleQuickClick(MouseButton.RIGHT)}
-            >
-              <Text style={styles.toolBtnText}>Right Click</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.toolBtn, styles.scrollBtn]}
-              onPress={() => handleScroll(120)}
-            >
-              <Text style={styles.toolBtnText}>▲ Scroll</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.toolBtn, styles.scrollBtn]}
-              onPress={() => handleScroll(-120)}
-            >
-              <Text style={styles.toolBtnText}>▼ Scroll</Text>
-            </TouchableOpacity>
-          </View>
         )}
       </View>
 
-      {/* Virtual Keyboard Overlay */}
+      {!controlsCollapsed && (
+        <View style={[styles.bottomDeck, { paddingBottom: Math.max(insets.bottom, 8) }]}>
+          <View style={styles.deckRow}>
+            <TouchableOpacity
+              style={[styles.toolBtn, isControlGranted && styles.toolBtnActive, styles.flexBtn]}
+              onPress={handleToggleControl}
+            >
+              <Ionicons
+                name={isControlGranted ? 'checkmark-circle-outline' : 'hand-left-outline'}
+                size={14}
+                color={isControlGranted ? colors.primaryText : colors.textSecondary}
+              />
+              <Text style={[styles.toolBtnText, isControlGranted && styles.toolBtnTextActive]} numberOfLines={1}>
+                {isControlGranted ? 'Control Granted' : 'Request Control'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={[styles.toolBtn, styles.modeBtn]} onPress={toggleControlMode}>
+              <Ionicons
+                name={controlMode === 'direct' ? 'finger-print-outline' : 'apps-outline'}
+                size={14}
+                color={colors.textSecondary}
+              />
+              <Text style={styles.toolBtnText}>
+                {controlMode === 'direct' ? 'Direct Touch' : 'Trackpad'}
+              </Text>
+            </TouchableOpacity>
+
+            {controlMode === 'trackpad' && (
+              <TouchableOpacity style={[styles.toolBtn, styles.miniBtn]} onPress={cycleSensitivity}>
+                <Text style={styles.toolBtnText}>{sensitivity.toFixed(1)}x</Text>
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              style={[styles.toolBtn, showKeyboard && styles.toolBtnActive]}
+              onPress={() => setShowKeyboard(!showKeyboard)}
+            >
+              <Ionicons
+                name="keypad-outline"
+                size={14}
+                color={showKeyboard ? colors.primaryText : colors.textSecondary}
+              />
+              <Text style={[styles.toolBtnText, showKeyboard && styles.toolBtnTextActive]}>Keys</Text>
+            </TouchableOpacity>
+          </View>
+
+          {isControlGranted && (
+            <View style={styles.deckRow}>
+              <TouchableOpacity
+                style={[styles.toolBtn, styles.flexBtn]}
+                onPress={() => handleQuickClick(MouseButton.LEFT)}
+              >
+                <Text style={styles.toolBtnText}>Left Click</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.toolBtn, styles.flexBtn]}
+                onPress={() => handleQuickClick(MouseButton.RIGHT)}
+              >
+                <Text style={styles.toolBtnText}>Right Click</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={[styles.toolBtn, styles.scrollBtn]} onPress={() => handleScroll(120)}>
+                <Ionicons name="chevron-up-outline" size={14} color={colors.textSecondary} />
+                <Text style={styles.toolBtnText}>Scroll</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={[styles.toolBtn, styles.scrollBtn]} onPress={() => handleScroll(-120)}>
+                <Ionicons name="chevron-down-outline" size={14} color={colors.textSecondary} />
+                <Text style={styles.toolBtnText}>Scroll</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      )}
+
       {showKeyboard && (
         <VirtualKeyboard
           onSendKey={handleSendKey}
@@ -224,18 +248,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#000000',
   },
   topBar: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    zIndex: 100,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(18, 26, 36, 0.92)',
+    backgroundColor: colors.backgroundElevated,
     paddingHorizontal: spacing.md,
-    paddingVertical: 8,
-    borderRadius: borderRadius.md,
-    borderWidth: 1,
+    paddingBottom: 6,
+    borderBottomWidth: 1,
     borderColor: colors.border,
   },
   topBarLeft: {
@@ -243,27 +262,72 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
   },
+  topBarRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
   roomCodeBadge: {
-    color: colors.primary,
+    color: colors.text,
     fontSize: typography.fontSizes.sm,
     fontWeight: typography.fontWeights.bold,
     letterSpacing: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  barBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.backgroundCard,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  barBtnText: {
+    color: colors.textSecondary,
+    fontSize: typography.fontSizes.xs,
+    fontWeight: typography.fontWeights.medium,
   },
   exitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     backgroundColor: colors.dangerBg,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  exitText: {
+    color: '#FCA5A5',
+    fontSize: typography.fontSizes.xs,
+    fontWeight: typography.fontWeights.semibold,
+  },
+  canvasContainer: {
+    flex: 1,
+    position: 'relative',
+  },
+  restorePill: {
+    position: 'absolute',
+    right: 12,
+    zIndex: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(17, 17, 20, 0.88)',
     paddingHorizontal: spacing.sm,
     paddingVertical: 6,
     borderRadius: borderRadius.sm,
     borderWidth: 1,
-    borderColor: colors.danger,
+    borderColor: colors.borderLight,
   },
-  exitText: {
-    color: colors.danger,
+  restoreText: {
+    color: colors.text,
     fontSize: typography.fontSizes.xs,
-    fontWeight: typography.fontWeights.bold,
-  },
-  canvasContainer: {
-    flex: 1,
+    fontWeight: typography.fontWeights.semibold,
   },
   bottomDeck: {
     backgroundColor: colors.backgroundElevated,
@@ -280,9 +344,11 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   toolBtn: {
+    flexDirection: 'row',
+    gap: 5,
     backgroundColor: colors.backgroundCard,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: borderRadius.sm,
     borderWidth: 1,
     borderColor: colors.border,
@@ -304,7 +370,7 @@ const styles = StyleSheet.create({
   },
   toolBtnActive: {
     backgroundColor: colors.primary,
-    borderColor: colors.primary,
+    borderColor: colors.primaryDark,
   },
   toolBtnText: {
     color: colors.text,
@@ -313,6 +379,6 @@ const styles = StyleSheet.create({
   },
   toolBtnTextActive: {
     color: colors.primaryText,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
   },
 });

@@ -9,14 +9,25 @@ export type ControlState = 'none' | 'requested' | 'granted' | 'denied';
 
 export interface TouchIndicator {
   id: number;
-  x: number;
-  y: number;
+  nx: number;
+  ny: number;
   timestamp: number;
+}
+
+export interface TransferHistoryEntry {
+  id: number;
+  name: string;
+  isOutgoing: boolean;
+  success: boolean;
+  savedUri?: string;
+  savedPath?: string;
+  error?: string;
 }
 
 export interface SessionState {
   // Signaling & Room
   signalingStatus: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+  lastError: string | null;
   deviceId: string;
   roomId: string;
   role: SessionRole;
@@ -25,6 +36,8 @@ export interface SessionState {
 
   // WebRTC & Preview
   rtcConnected: boolean;
+  screenShareActive: boolean;
+  accessibilityGranted: boolean;
   latestPreviewFrame: PreviewFrame | null;
   previewBase64: string | null;
   streamWidth: number;
@@ -38,29 +51,34 @@ export interface SessionState {
   // File transfers
   activeTransfers: FileTransferProgress[];
   pendingOffers: IncomingFileOffer[];
-  transferHistory: { id: number; name: string; isOutgoing: boolean; success: boolean }[];
+  transferHistory: TransferHistoryEntry[];
 
   // Actions
   setSignalingStatus: (status: SessionState['signalingStatus']) => void;
+  setLastError: (error: string | null) => void;
   setDeviceId: (id: string) => void;
   setRoom: (roomId: string, role: SessionRole, members: RoomMember[]) => void;
   clearRoom: () => void;
   setMembers: (members: RoomMember[]) => void;
   setHostDeviceId: (hostDeviceId: string) => void;
   setRtcConnected: (connected: boolean) => void;
+  setScreenShareActive: (active: boolean) => void;
+  setAccessibilityGranted: (granted: boolean) => void;
   setPreviewFrame: (frame: PreviewFrame | { base64: string; width: number; height: number; jpegBytes?: Uint8Array }) => void;
+  clearPreviewFrame: () => void;
   setControlState: (state: ControlState) => void;
   addControlRequest: (deviceId: string, displayName: string) => void;
   removeControlRequest: (deviceId: string) => void;
-  addTouchIndicator: (x: number, y: number) => void;
+  addTouchIndicator: (nx: number, ny: number) => void;
   updateTransferProgress: (progress: FileTransferProgress) => void;
   addPendingOffer: (offer: IncomingFileOffer) => void;
   removePendingOffer: (id: number) => void;
-  addTransferHistory: (id: number, name: string, isOutgoing: boolean, success: boolean) => void;
+  addTransferHistory: (entry: TransferHistoryEntry) => void;
 }
 
 export const useSessionStore = create<SessionState>((set) => ({
   signalingStatus: 'disconnected',
+  lastError: null,
   deviceId: '',
   roomId: '',
   role: null,
@@ -68,6 +86,8 @@ export const useSessionStore = create<SessionState>((set) => ({
   hostDeviceId: '',
 
   rtcConnected: false,
+  screenShareActive: true,
+  accessibilityGranted: false,
   latestPreviewFrame: null,
   previewBase64: null,
   streamWidth: 1280,
@@ -82,6 +102,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   transferHistory: [],
 
   setSignalingStatus: (signalingStatus) => set({ signalingStatus }),
+  setLastError: (lastError) => set({ lastError }),
   setDeviceId: (deviceId) => set({ deviceId }),
 
   setRoom: (roomId, role, members) =>
@@ -89,6 +110,8 @@ export const useSessionStore = create<SessionState>((set) => ({
       roomId,
       role,
       members,
+      lastError: null,
+      screenShareActive: true,
       controlState: role === 'host' ? 'granted' : 'none',
     }),
 
@@ -99,6 +122,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       members: [],
       hostDeviceId: '',
       rtcConnected: false,
+      screenShareActive: true,
       latestPreviewFrame: null,
       previewBase64: null,
       controlState: 'none',
@@ -111,6 +135,8 @@ export const useSessionStore = create<SessionState>((set) => ({
   setMembers: (members) => set({ members }),
   setHostDeviceId: (hostDeviceId) => set({ hostDeviceId }),
   setRtcConnected: (rtcConnected) => set({ rtcConnected }),
+  setScreenShareActive: (screenShareActive) => set({ screenShareActive }),
+  setAccessibilityGranted: (accessibilityGranted) => set({ accessibilityGranted }),
 
   setPreviewFrame: (frame: any) => {
     let uri = '';
@@ -129,6 +155,8 @@ export const useSessionStore = create<SessionState>((set) => ({
     });
   },
 
+  clearPreviewFrame: () => set({ latestPreviewFrame: null, previewBase64: null }),
+
   setControlState: (controlState) => set({ controlState }),
 
   addControlRequest: (deviceId, displayName) =>
@@ -144,10 +172,10 @@ export const useSessionStore = create<SessionState>((set) => ({
       incomingControlRequests: state.incomingControlRequests.filter((r) => r.deviceId !== deviceId),
     })),
 
-  addTouchIndicator: (x, y) => {
+  addTouchIndicator: (nx, ny) => {
     const id = Date.now() + Math.random();
     set((state) => ({
-      activeTouchIndicators: [...state.activeTouchIndicators.slice(-4), { id, x, y, timestamp: Date.now() }],
+      activeTouchIndicators: [...state.activeTouchIndicators.slice(-4), { id, nx, ny, timestamp: Date.now() }],
     }));
   },
 
@@ -172,8 +200,8 @@ export const useSessionStore = create<SessionState>((set) => ({
       pendingOffers: state.pendingOffers.filter((o) => o.id !== id),
     })),
 
-  addTransferHistory: (id, name, isOutgoing, success) =>
+  addTransferHistory: (entry) =>
     set((state) => ({
-      transferHistory: [{ id, name, isOutgoing, success }, ...state.transferHistory].slice(0, 20),
+      transferHistory: [entry, ...state.transferHistory].slice(0, 20),
     })),
 }));

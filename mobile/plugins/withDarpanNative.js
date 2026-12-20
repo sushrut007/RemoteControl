@@ -24,24 +24,31 @@ import android.util.Log
 class DarpanAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "DarpanAccessibility"
+        @Volatile
         var instance: DarpanAccessibilityService? = null
             private set
 
         fun performClick(x: Float, y: Float, durationMs: Long = 50): Boolean {
             val svc = instance ?: return false
-            val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+            val sx = x.coerceAtLeast(1f)
+            val sy = y.coerceAtLeast(1f)
+            val path = Path().apply { moveTo(sx, sy) }
+            val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceAtLeast(20L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             return svc.dispatchGesture(gesture, null, null)
         }
 
-        fun performSwipe(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long = 300): Boolean {
+        fun performSwipe(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long = 280): Boolean {
             val svc = instance ?: return false
+            val sx = startX.coerceAtLeast(1f)
+            val sy = startY.coerceAtLeast(1f)
+            val ex = endX.coerceAtLeast(1f)
+            val ey = endY.coerceAtLeast(1f)
             val path = Path().apply {
-                moveTo(startX, startY)
-                lineTo(endX, endY)
+                moveTo(sx, sy)
+                lineTo(ex, ey)
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+            val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(50L, 1000L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             return svc.dispatchGesture(gesture, null, null)
         }
@@ -88,7 +95,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 
@@ -97,30 +106,60 @@ class DarpanScreenCaptureService : Service() {
         private const val TAG = "DarpanCaptureService"
         const val CHANNEL_ID = "darpan_capture_channel"
         const val NOTIFICATION_ID = 4040
+
+        @Volatile
         var instance: DarpanScreenCaptureService? = null
             private set
 
-        fun start(context: Context, resultCode: Int, data: Intent) {
-            val intent = Intent(context, DarpanScreenCaptureService::class.java).apply {
-                putExtra("resultCode", resultCode)
-                putExtra("data", data)
-            }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
+        @Volatile
+        var isForegroundReady: Boolean = false
+            private set
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val pendingCallbacks = mutableListOf<(Boolean) -> Unit>()
+
+        fun startAndAwaitForeground(context: Context, onReady: (Boolean) -> Unit) {
+            mainHandler.post {
+                if (instance != null && isForegroundReady) {
+                    onReady(true)
+                    return@post
                 }
-            } catch (e: Throwable) {
-                Log.e(TAG, "startForegroundService failed", e)
+                pendingCallbacks.add(onReady)
+                val intent = Intent(context, DarpanScreenCaptureService::class.java)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
+                    }
+                } catch (e: Throwable) {
+                    Log.e(TAG, "startForegroundService failed", e)
+                    notifyPending(false)
+                }
             }
         }
 
         fun stop(context: Context) {
-            try {
-                context.stopService(Intent(context, DarpanScreenCaptureService::class.java))
-            } catch (e: Throwable) {
-                Log.w(TAG, "stopService error", e)
+            mainHandler.post {
+                notifyPending(false)
+                isForegroundReady = false
+                try {
+                    context.stopService(Intent(context, DarpanScreenCaptureService::class.java))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "stopService error", e)
+                }
+            }
+        }
+
+        private fun notifyPending(ready: Boolean) {
+            val copy = pendingCallbacks.toList()
+            pendingCallbacks.clear()
+            for (cb in copy) {
+                try {
+                    cb(ready)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Callback error", e)
+                }
             }
         }
     }
@@ -130,6 +169,30 @@ class DarpanScreenCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ensureForeground()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForeground()
+        mainHandler.post {
+            notifyPending(isForegroundReady)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        isForegroundReady = false
+        if (instance == this) {
+            instance = null
+        }
+        mainHandler.post {
+            notifyPending(false)
+        }
+    }
+
+    private fun ensureForeground() {
+        if (isForegroundReady) return
         createNotificationChannel()
         val notification = createNotification()
         try {
@@ -142,19 +205,10 @@ class DarpanScreenCaptureService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isForegroundReady = true
         } catch (e: Throwable) {
-            Log.e(TAG, "startForeground in onCreate failed", e)
-        }
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_NOT_STICKY
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        if (instance == this) {
-            instance = null
+            Log.e(TAG, "startForeground failed", e)
+            isForegroundReady = false
         }
     }
 
@@ -195,8 +249,11 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
@@ -205,6 +262,7 @@ import org.json.JSONObject
 import org.webrtc.*
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import kotlin.math.hypot
 
 class DarpanWebRtcBridge(
     private val context: Context,
@@ -224,35 +282,93 @@ class DarpanWebRtcBridge(
 
     companion object {
         private const val TAG = "DarpanWebRtcBridge"
-        private const val STUN_URL = "stun:stun.l.google.com:19302"
-        private const val TURN_URL = "turn:global.relay.metered.ca:80"
-        private const val TURN_USER = "d452e2ad13fac882aee4ea66"
-        private const val TURN_PASS = "YfzuNzZmTunlPAI3"
+        private const val DEFAULT_STUN_URL = "stun:stun.l.google.com:19302"
+        private const val MAX_CAPTURE_DIM = 1024
+        private const val MAX_DPJ1_BYTES = 56 * 1024
+        private const val FRAME_INTERVAL_MS = 90L
+        private const val KEEPALIVE_FRAME_MS = 900L
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
     private var previewChannel: DataChannel? = null
     private var controlChannel: DataChannel? = null
     private var filesChannel: DataChannel? = null
 
+    private var stunUrl: String = DEFAULT_STUN_URL
+    private var turnUrl: String = ""
+    private var turnUser: String = ""
+    private var turnPass: String = ""
+
     private var remoteDeviceId: String = ""
+    @Volatile
     private var isHost = false
+    @Volatile
+    private var hostControlGranted = false
+    @Volatile
+    private var screenShareActive = true
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var captureWidth = 720
-    private var captureHeight = 1280
+    private var captureWidth = 540
+    private var captureHeight = 960
+    private var lastDisplayWidth = 0
+    private var lastDisplayHeight = 0
+    private var lastDisplayDpi = DisplayMetrics.DENSITY_DEFAULT
+    @Volatile
     private var captureRunning = false
+    @Volatile
+    private var lastCaptureEmitMs = 0L
+    @Volatile
+    private var lastLocalPreviewMs = 0L
+    @Volatile
+    private var lastLocalPreviewHash = 0
+    @Volatile
+    private var lastPreviewSendMs = 0L
+    @Volatile
+    private var lastPreviewPacket: ByteArray? = null
+
+    // Touch/drag tracking for Desktop -> Android Accessibility injection
+    private var isPointerDown = false
+    private var pointerDownX = 0f
+    private var pointerDownY = 0f
+    private var pointerDownTimeMs = 0L
+    private var maxMoveDistPx = 0f
+
+    private val pendingLocalCandidates = mutableListOf<IceCandidate>()
+    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            if (!captureRunning) return
+            try {
+                checkDisplayRotation()
+                val now = SystemClock.uptimeMillis()
+                val pkt = lastPreviewPacket
+                val ch = previewChannel
+                if (screenShareActive && pkt != null && ch != null && ch.state() == DataChannel.State.OPEN) {
+                    if (now - lastPreviewSendMs >= KEEPALIVE_FRAME_MS && ch.bufferedAmount() < 256 * 1024) {
+                        sendPreviewPacket(ch, pkt)
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "heartbeatRunnable error", e)
+            }
+            captureHandler?.postDelayed(this, 400L)
+        }
+    }
 
     init {
         try {
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions()
             )
-            val encoderFactory = DefaultVideoEncoderFactory(null, true, true)
+            val encoderFactory = DefaultVideoEncoderFactory(null, false, false)
             val decoderFactory = DefaultVideoDecoderFactory(null)
             factory = PeerConnectionFactory.builder()
                 .setVideoEncoderFactory(encoderFactory)
@@ -263,47 +379,99 @@ class DarpanWebRtcBridge(
         }
     }
 
+    fun configureIce(stun: String, turn: String, user: String, pass: String) {
+        stunUrl = stun.ifBlank { DEFAULT_STUN_URL }
+        turnUrl = turn.trim()
+        turnUser = user
+        turnPass = pass
+    }
+
     fun setRemoteDeviceId(id: String) {
         remoteDeviceId = id
     }
 
-    fun startAsHost(resultCode: Int, data: Intent) {
-        try {
-            stop()
-            isHost = true
-            val mgr = context.getSystemService(MediaProjectionManager::class.java)
-            projection = mgr?.getMediaProjection(resultCode, data)
-
-            // CRITICAL FOR ANDROID 14+: Register MediaProjection.Callback BEFORE createVirtualDisplay
-            projection?.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    super.onStop()
-                    Log.i(TAG, "MediaProjection stopped by system")
-                    stop()
-                }
-            }, handler)
-
-            setupPeerConnection(asHost = true)
-            createHostChannels()
-            startPreviewCaptureLoop()
-        } catch (e: Throwable) {
-            Log.e(TAG, "startAsHost failed", e)
-            handler.post { listener.onError("MediaProjection error: " + (e.message ?: "Unknown error")) }
+    fun setHostControlEnabled(enabled: Boolean) {
+        hostControlGranted = enabled
+        if (!enabled) {
+            isPointerDown = false
         }
     }
 
-    private val pendingLocalCandidates = mutableListOf<IceCandidate>()
-    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    fun setScreenShareActive(active: Boolean) {
+        screenShareActive = active
+    }
+
+    fun startAsHost(resultCode: Int, data: Intent): Boolean {
+        stop()
+        isHost = true
+        hostControlGranted = false
+        screenShareActive = true
+
+        return try {
+            val mgr = context.getSystemService(MediaProjectionManager::class.java)
+            val proj = mgr?.getMediaProjection(resultCode, data)
+            if (proj == null) {
+                mainHandler.post { listener.onError("MediaProjection unavailable") }
+                return false
+            }
+            projection = proj
+
+            ensureCaptureThread()
+
+            // Register MediaProjection.Callback BEFORE createVirtualDisplay (required on Android 14+)
+            proj.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    super.onStop()
+                    Log.i(TAG, "MediaProjection stopped by system")
+                    mainHandler.post {
+                        stop()
+                        listener.onDisconnected()
+                    }
+                }
+            }, captureHandler)
+
+            setupPeerConnection()
+            createHostChannels()
+
+            // Start local capture immediately so preview window renders right away
+            // (matches Desktop SessionCoordinator::enterRoomUi -> maybeStartHostCapture)
+            val started = startPreviewCaptureLoop()
+            if (!started) {
+                stop()
+                return false
+            }
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "startAsHost failed", e)
+            stop()
+            mainHandler.post { listener.onError("MediaProjection error: " + (e.message ?: "Unknown error")) }
+            false
+        }
+    }
+
+    fun resetPeerConnectionForHost() {
+        if (!isHost || projection == null) return
+        closePeerConnectionOnly()
+        remoteDeviceId = ""
+        hostControlGranted = false
+        setupPeerConnection()
+        createHostChannels()
+    }
 
     fun startAsClient(targetDeviceId: String) {
         stop()
         isHost = false
+        hostControlGranted = false
         remoteDeviceId = targetDeviceId
-        setupPeerConnection(asHost = false)
+        setupPeerConnection()
         flushLocalCandidates()
     }
 
     fun createOfferToPeer(targetDeviceId: String) {
+        if (isHost && pc == null) {
+            setupPeerConnection()
+            createHostChannels()
+        }
         remoteDeviceId = targetDeviceId
         flushLocalCandidates()
         createOffer()
@@ -316,7 +484,7 @@ class DarpanWebRtcBridge(
                 .put("candidate", cand.sdp)
                 .put("sdpMid", cand.sdpMid)
                 .put("sdpMLineIndex", cand.sdpMLineIndex)
-            handler.post { listener.onLocalIce(remoteDeviceId, json) }
+            mainHandler.post { listener.onLocalIce(remoteDeviceId, json) }
         }
         pendingLocalCandidates.clear()
     }
@@ -334,7 +502,7 @@ class DarpanWebRtcBridge(
 
     fun handleRemoteOffer(sdp: String) {
         if (pc == null) {
-            setupPeerConnection(asHost = false)
+            setupPeerConnection()
         }
         val desc = SessionDescription(SessionDescription.Type.OFFER, sdp)
         pc?.setRemoteDescription(object : SdpObserver by simpleSdpObserver("setRemoteOffer") {
@@ -356,10 +524,15 @@ class DarpanWebRtcBridge(
 
     fun handleRemoteIce(candidate: JSONObject) {
         try {
+            var candStr = candidate.optString("candidate", "").trim()
+            if (candStr.startsWith("a=")) {
+                candStr = candStr.substring(2)
+            }
+            if (candStr.isEmpty()) return
             val ice = IceCandidate(
-                candidate.optString("sdpMid"),
-                candidate.optInt("sdpMLineIndex"),
-                candidate.getString("candidate")
+                candidate.optString("sdpMid", "0"),
+                candidate.optInt("sdpMLineIndex", 0),
+                candStr
             )
             if (pc?.remoteDescription != null) {
                 pc?.addIceCandidate(ice)
@@ -371,70 +544,96 @@ class DarpanWebRtcBridge(
         }
     }
 
-    fun sendControlPayload(payload: ByteArray) {
-        handler.post {
-            val ch = controlChannel
-            if (ch != null && ch.state() == DataChannel.State.OPEN) {
-                try {
-                    ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
-                } catch (e: Throwable) {
-                    Log.w(TAG, "sendControlPayload failed: \${e.message}")
-                }
-            } else {
-                Log.w(TAG, "sendControlPayload: channel null or not OPEN (state=\${ch?.state()})")
+    fun sendControlPayload(payload: ByteArray): Boolean {
+        val ch = controlChannel
+        if (ch != null && ch.state() == DataChannel.State.OPEN) {
+            return try {
+                ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+            } catch (e: Throwable) {
+                Log.w(TAG, "sendControlPayload failed: \${e.message}")
+                false
             }
         }
+        return false
     }
 
-    fun sendFileBinary(payload: ByteArray) {
-        handler.post {
-            val ch = filesChannel
-            if (ch != null && ch.state() == DataChannel.State.OPEN) {
-                try {
-                    ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
-                } catch (e: Throwable) {
-                    Log.w(TAG, "sendFileBinary failed: \${e.message}")
-                }
-            } else {
-                Log.w(TAG, "sendFileBinary: channel null or not OPEN (state=\${ch?.state()})")
+    fun sendFileBinary(payload: ByteArray): Boolean {
+        val ch = filesChannel
+        if (ch != null && ch.state() == DataChannel.State.OPEN) {
+            return try {
+                ch.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+            } catch (e: Throwable) {
+                Log.w(TAG, "sendFileBinary failed: \${e.message}")
+                false
             }
         }
+        return false
     }
 
-    fun stop() {
-        captureRunning = false
-        try {
-            virtualDisplay?.release()
-            imageReader?.close()
-            projection?.stop()
-        } catch (e: Throwable) {
-            Log.w(TAG, "Error stopping capture resources", e)
-        }
-        virtualDisplay = null
-        imageReader = null
-        projection = null
+    fun getFilesBufferedAmount(): Long {
+        return filesChannel?.bufferedAmount() ?: 0L
+    }
+
+    fun isFilesChannelOpen(): Boolean {
+        return filesChannel?.state() == DataChannel.State.OPEN
+    }
+
+    private fun closePeerConnectionOnly() {
+        pendingLocalCandidates.clear()
+        pendingRemoteCandidates.clear()
         try {
             previewChannel?.close()
             controlChannel?.close()
             filesChannel?.close()
             pc?.close()
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         previewChannel = null
         controlChannel = null
         filesChannel = null
         pc = null
     }
 
+    fun stop() {
+        captureRunning = false
+        isPointerDown = false
+        hostControlGranted = false
+        lastPreviewPacket = null
+        captureHandler?.removeCallbacks(heartbeatRunnable)
+        try {
+            virtualDisplay?.release()
+        } catch (_: Throwable) {}
+        try {
+            imageReader?.setOnImageAvailableListener(null, null)
+            imageReader?.close()
+        } catch (_: Throwable) {}
+        try {
+            projection?.stop()
+        } catch (_: Throwable) {}
+        virtualDisplay = null
+        imageReader = null
+        projection = null
+        try {
+            captureThread?.quitSafely()
+        } catch (_: Throwable) {}
+        captureThread = null
+        captureHandler = null
+        closePeerConnectionOnly()
+    }
+
     private fun buildIceServers(): List<PeerConnection.IceServer> {
-        val list = mutableListOf(PeerConnection.IceServer.builder(STUN_URL).createIceServer())
-        val turnBuilder = PeerConnection.IceServer.builder(TURN_URL)
-            .setUsername(TURN_USER)
-            .setPassword(TURN_PASS)
-        list.add(turnBuilder.createIceServer())
+        val list = mutableListOf(
+            PeerConnection.IceServer.builder(stunUrl.ifBlank { DEFAULT_STUN_URL }).createIceServer()
+        )
+        if (turnUrl.isNotBlank()) {
+            val turnBuilder = PeerConnection.IceServer.builder(turnUrl)
+            if (turnUser.isNotBlank()) turnBuilder.setUsername(turnUser)
+            if (turnPass.isNotBlank()) turnBuilder.setPassword(turnPass)
+            list.add(turnBuilder.createIceServer())
+        }
         return list
     }
 
-    private fun setupPeerConnection(asHost: Boolean) {
+    private fun setupPeerConnection() {
         val servers = buildIceServers()
         val config = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -446,19 +645,14 @@ class DarpanWebRtcBridge(
                 when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
-                        handler.post {
+                        mainHandler.post {
                             listener.onConnected()
-                            // Start preview capture only after ICE is connected so the
-                            // previewChannel DataChannel has had time to open
-                            if (isHost && !captureRunning && projection != null) {
-                                Log.i(TAG, "ICE connected - starting preview capture loop")
-                                startPreviewCaptureLoop()
-                            }
                         }
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED,
-                    PeerConnection.IceConnectionState.FAILED -> {
-                        handler.post { listener.onDisconnected() }
+                    PeerConnection.IceConnectionState.FAILED,
+                    PeerConnection.IceConnectionState.CLOSED -> {
+                        mainHandler.post { listener.onDisconnected() }
                     }
                     else -> {}
                 }
@@ -475,17 +669,14 @@ class DarpanWebRtcBridge(
                     .put("candidate", candidate.sdp)
                     .put("sdpMid", candidate.sdpMid)
                     .put("sdpMLineIndex", candidate.sdpMLineIndex)
-                handler.post { listener.onLocalIce(remoteDeviceId, json) }
+                mainHandler.post { listener.onLocalIce(remoteDeviceId, json) }
             }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
             override fun onAddStream(stream: MediaStream?) {}
             override fun onRemoveStream(stream: MediaStream?) {}
             override fun onDataChannel(channel: DataChannel?) {
                 channel ?: return
-                // CRITICAL: wireDataChannel must run on main handler thread to safely
-                // set channel references (controlChannel, filesChannel, previewChannel)
-                // that are read on the main thread when JS calls sendControlPayload etc.
-                handler.post { wireDataChannel(channel) }
+                mainHandler.post { wireDataChannel(channel) }
             }
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
@@ -505,21 +696,21 @@ class DarpanWebRtcBridge(
     private fun wireDataChannel(channel: DataChannel?) {
         channel ?: return
         val label = channel.label()
-        Log.d(TAG, "wireDataChannel: label=\$label isHost=\$isHost state=\${channel.state()}")
+        Log.d(TAG, "wireDataChannel: label=$label isHost=$isHost state=\${channel.state()}")
         when (label) {
             "darpan.preview" -> {
                 previewChannel = channel
                 if (isHost) {
-                    // Host: start capture loop when previewChannel becomes OPEN
-                    // (mirrors Desktop's previewChannelOpen → maybeStartHostCapture logic)
                     channel.registerObserver(object : DataChannel.Observer {
                         override fun onBufferedAmountChange(amount: Long) {}
                         override fun onStateChange() {
                             val state = channel.state()
                             Log.d(TAG, "previewChannel state -> $state")
-                            if (state == DataChannel.State.OPEN && !captureRunning && projection != null) {
-                                Log.i(TAG, "previewChannel OPEN - starting preview capture loop")
-                                handler.post { startPreviewCaptureLoop() }
+                            if (state == DataChannel.State.OPEN) {
+                                val pkt = lastPreviewPacket
+                                if (pkt != null && screenShareActive) {
+                                    sendPreviewPacket(channel, pkt)
+                                }
                             }
                         }
                         override fun onMessage(buffer: DataChannel.Buffer?) {}
@@ -528,7 +719,9 @@ class DarpanWebRtcBridge(
                     channel.registerObserver(object : DataChannel.Observer {
                         override fun onBufferedAmountChange(amount: Long) {}
                         override fun onStateChange() {
-                            Log.d(TAG, "previewChannel state -> \${channel.state()}")
+                            if (channel.state() == DataChannel.State.OPEN) {
+                                mainHandler.post { listener.onConnected() }
+                            }
                         }
                         override fun onMessage(buffer: DataChannel.Buffer?) {
                             buffer ?: return
@@ -541,11 +734,12 @@ class DarpanWebRtcBridge(
             }
             "darpan.control" -> {
                 controlChannel = channel
-                Log.d(TAG, "controlChannel assigned, state=\${channel.state()}")
                 channel.registerObserver(object : DataChannel.Observer {
                     override fun onBufferedAmountChange(amount: Long) {}
                     override fun onStateChange() {
-                        Log.d(TAG, "controlChannel state -> \${channel.state()}")
+                        if (channel.state() == DataChannel.State.OPEN) {
+                            mainHandler.post { listener.onConnected() }
+                        }
                     }
                     override fun onMessage(buffer: DataChannel.Buffer?) {
                         buffer ?: return
@@ -557,17 +751,14 @@ class DarpanWebRtcBridge(
             }
             "darpan.files" -> {
                 filesChannel = channel
-                Log.d(TAG, "filesChannel assigned, state=\${channel.state()}")
                 channel.registerObserver(object : DataChannel.Observer {
                     override fun onBufferedAmountChange(amount: Long) {}
-                    override fun onStateChange() {
-                        Log.d(TAG, "filesChannel state -> \${channel.state()}")
-                    }
+                    override fun onStateChange() {}
                     override fun onMessage(buffer: DataChannel.Buffer?) {
                         buffer ?: return
                         val bytes = ByteArray(buffer.data.remaining())
                         buffer.data.get(bytes)
-                        handler.post { listener.onFileBinary(bytes) }
+                        mainHandler.post { listener.onFileBinary(bytes) }
                     }
                 })
             }
@@ -580,134 +771,338 @@ class DarpanWebRtcBridge(
         val h = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
         val jpeg = bytes.copyOfRange(8, bytes.size)
         val base64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
-        handler.post { listener.onPreviewFrame(base64, w, h) }
+        mainHandler.post { listener.onPreviewFrame(base64, w, h) }
     }
 
     private fun handleIncomingControl(bytes: ByteArray) {
         if (bytes.size < 2 || bytes[0] != 0x01.toByte()) return
         val type = bytes[1]
         val payloadBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        handler.post { listener.onControlPayload(payloadBase64) }
+        mainHandler.post { listener.onControlPayload(payloadBase64) }
 
-        // If phone is host, perform accessibility gesture (must run on main/handler thread)
-        if (isHost && (type == 0x10.toByte() || type == 0x11.toByte())) {
-            handler.post {
-                val wm = context.getSystemService(WindowManager::class.java)
-                val metrics = DisplayMetrics()
-                @Suppress("DEPRECATION")
-                wm?.defaultDisplay?.getRealMetrics(metrics)
-                val sw = metrics.widthPixels.toFloat()
-                val sh = metrics.heightPixels.toFloat()
+        if (!isHost || !hostControlGranted) return
 
-                if (type == 0x11.toByte() && bytes.size >= 8) {
-                    val down = bytes[3] != 0.toByte()
-                    val nx = (bytes[4].toInt() and 0xff) or ((bytes[5].toInt() and 0xff) shl 8)
-                    val ny = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
-                    val x = (nx.toFloat() / 65535f) * sw
-                    val y = (ny.toFloat() / 65535f) * sh
-                    if (!down) {
-                        DarpanAccessibilityService.performClick(x, y)
+        mainHandler.post {
+            val (swInt, shInt, _) = getDisplayMetricsInfo()
+            val sw = swInt.toFloat()
+            val sh = shInt.toFloat()
+
+            when (type) {
+                0x10.toByte() -> {
+                    if (bytes.size >= 6 && isPointerDown) {
+                        val nx = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
+                        val ny = (bytes[4].toInt() and 0xff) or ((bytes[5].toInt() and 0xff) shl 8)
+                        val x = (nx.toFloat() / 65535f) * sw
+                        val y = (ny.toFloat() / 65535f) * sh
+                        val dist = hypot((x - pointerDownX).toDouble(), (y - pointerDownY).toDouble()).toFloat()
+                        if (dist > maxMoveDistPx) maxMoveDistPx = dist
+                    }
+                }
+                0x11.toByte() -> {
+                    if (bytes.size >= 8) {
+                        val button = bytes[2].toInt() and 0xff
+                        val down = bytes[3] != 0.toByte()
+                        val nx = (bytes[4].toInt() and 0xff) or ((bytes[5].toInt() and 0xff) shl 8)
+                        val ny = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
+                        val x = (nx.toFloat() / 65535f) * sw
+                        val y = (ny.toFloat() / 65535f) * sh
+
+                        if (button == 0) {
+                            if (down) {
+                                isPointerDown = true
+                                pointerDownX = x
+                                pointerDownY = y
+                                pointerDownTimeMs = SystemClock.uptimeMillis()
+                                maxMoveDistPx = 0f
+                            } else if (isPointerDown) {
+                                isPointerDown = false
+                                val elapsed = (SystemClock.uptimeMillis() - pointerDownTimeMs).coerceAtLeast(40L)
+                                val dist = hypot((x - pointerDownX).toDouble(), (y - pointerDownY).toDouble()).toFloat()
+                                val finalDist = maxOf(dist, maxMoveDistPx)
+                                if (finalDist >= 18f) {
+                                    DarpanAccessibilityService.performSwipe(
+                                        pointerDownX,
+                                        pointerDownY,
+                                        x,
+                                        y,
+                                        elapsed.coerceIn(120L, 800L)
+                                    )
+                                } else if (elapsed >= 500L) {
+                                    DarpanAccessibilityService.performClick(x, y, 600L)
+                                } else {
+                                    DarpanAccessibilityService.performClick(x, y, 50L)
+                                }
+                            } else {
+                                DarpanAccessibilityService.performClick(x, y, 50L)
+                            }
+                        } else if (button == 1 && !down) {
+                            DarpanAccessibilityService.performBack()
+                        } else if (button == 2 && !down) {
+                            DarpanAccessibilityService.performHome()
+                        }
+                    }
+                }
+                0x12.toByte() -> {
+                    if (bytes.size >= 8) {
+                        val rawDelta = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
+                        val delta = rawDelta.toShort().toInt()
+                        val nx = (bytes[4].toInt() and 0xff) or ((bytes[5].toInt() and 0xff) shl 8)
+                        val ny = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
+                        val x = ((nx.toFloat() / 65535f) * sw).coerceIn(40f, sw - 40f)
+                        val y = ((ny.toFloat() / 65535f) * sh).coerceIn(220f, sh - 220f)
+                        val step = (sh * 0.18f).coerceIn(140f, 320f)
+                        if (delta > 0) {
+                            DarpanAccessibilityService.performSwipe(x, y - step / 2f, x, y + step / 2f, 200L)
+                        } else if (delta < 0) {
+                            DarpanAccessibilityService.performSwipe(x, y + step / 2f, x, y - step / 2f, 200L)
+                        }
+                    }
+                }
+                0x21.toByte() -> {
+                    if (bytes.size >= 4) {
+                        val vk = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
+                        when (vk) {
+                            0x1B, 0xA6 -> DarpanAccessibilityService.performBack()
+                            0x5B, 0x5C, 0x24 -> DarpanAccessibilityService.performHome()
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun startPreviewCaptureLoop() {
-        try {
-            val wm = context.getSystemService(WindowManager::class.java)
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm?.defaultDisplay?.getRealMetrics(metrics)
-            val screenW = if (metrics.widthPixels > 0) metrics.widthPixels else 720
-            val screenH = if (metrics.heightPixels > 0) metrics.heightPixels else 1280
-            captureWidth = (screenW * 0.5f).toInt().coerceAtMost(1280)
-            captureHeight = (screenH * captureWidth / screenW)
+    private fun ensureCaptureThread() {
+        if (captureThread == null) {
+            captureThread = HandlerThread("DarpanCaptureThread").apply { start() }
+            captureHandler = Handler(captureThread!!.looper)
+        }
+    }
 
-            imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+    private fun getDisplayMetricsInfo(): Triple<Int, Int, Int> {
+        val wm = context.getSystemService(WindowManager::class.java)
+        val dm = context.resources.displayMetrics
+        val dpi = if (dm.densityDpi > 0) dm.densityDpi else DisplayMetrics.DENSITY_DEFAULT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            val w = if (bounds.width() > 0) bounds.width() else dm.widthPixels
+            val h = if (bounds.height() > 0) bounds.height() else dm.heightPixels
+            return Triple(w.coerceAtLeast(360), h.coerceAtLeast(640), dpi)
+        }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.getRealMetrics(metrics)
+        val w = if (metrics.widthPixels > 0) metrics.widthPixels else dm.widthPixels.coerceAtLeast(720)
+        val h = if (metrics.heightPixels > 0) metrics.heightPixels else dm.heightPixels.coerceAtLeast(1280)
+        val realDpi = if (metrics.densityDpi > 0) metrics.densityDpi else dpi
+        return Triple(w, h, realDpi)
+    }
+
+    private fun computeCaptureSize(screenW: Int, screenH: Int): Pair<Int, Int> {
+        val maxSide = maxOf(screenW, screenH).toFloat()
+        val scale = if (maxSide > MAX_CAPTURE_DIM) MAX_CAPTURE_DIM / maxSide else 1f
+        val w = ((screenW * scale).toInt() and 1.inv()).coerceAtLeast(240)
+        val h = ((screenH * scale).toInt() and 1.inv()).coerceAtLeast(240)
+        return Pair(w, h)
+    }
+
+    private fun startPreviewCaptureLoop(): Boolean {
+        return try {
+            ensureCaptureThread()
+            val (screenW, screenH, dpi) = getDisplayMetricsInfo()
+            lastDisplayWidth = screenW
+            lastDisplayHeight = screenH
+            lastDisplayDpi = dpi
+            val (cw, ch) = computeCaptureSize(screenW, screenH)
+            captureWidth = cw
+            captureHeight = ch
+
+            val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            reader.setOnImageAvailableListener({ r ->
+                if (!captureRunning) return@setOnImageAvailableListener
+                val now = SystemClock.uptimeMillis()
+                val img = try {
+                    r.acquireLatestImage()
+                } catch (_: Throwable) {
+                    null
+                } ?: return@setOnImageAvailableListener
+                try {
+                    if (now - lastCaptureEmitMs >= FRAME_INTERVAL_MS) {
+                        lastCaptureEmitMs = now
+                        sendPreviewFromImage(img)
+                    }
+                } finally {
+                    try {
+                        img.close()
+                    } catch (_: Throwable) {}
+                }
+            }, captureHandler)
+
             virtualDisplay = projection?.createVirtualDisplay(
                 "darpan-capture",
                 captureWidth,
                 captureHeight,
-                metrics.densityDpi,
+                dpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader?.surface,
+                reader.surface,
                 null,
-                handler
+                captureHandler
             )
+            if (virtualDisplay == null) {
+                Log.e(TAG, "createVirtualDisplay returned null")
+                return false
+            }
+
             captureRunning = true
-            Thread {
-                while (captureRunning) {
-                    try {
-                        val image = imageReader?.acquireLatestImage()
-                        if (image != null) {
-                            try {
-                                sendPreviewFromImage(image)
-                            } catch (e: Throwable) {
-                                Log.w(TAG, "Error sending preview frame", e)
-                            } finally {
-                                image.close()
-                            }
-                        }
-                    } catch (e: Throwable) {
-                        Log.w(TAG, "ImageReader error", e)
-                    }
-                    try {
-                        Thread.sleep(100)
-                    } catch (e: Exception) {}
-                }
-            }.start()
+            captureHandler?.postDelayed(heartbeatRunnable, 400L)
+            true
         } catch (e: Throwable) {
             Log.e(TAG, "startPreviewCaptureLoop failed", e)
+            mainHandler.post { listener.onError("VirtualDisplay error: " + (e.message ?: "Failed")) }
+            false
         }
     }
 
+    private fun checkDisplayRotation() {
+        val (screenW, screenH, dpi) = getDisplayMetricsInfo()
+        if (screenW == lastDisplayWidth && screenH == lastDisplayHeight) return
+        lastDisplayWidth = screenW
+        lastDisplayHeight = screenH
+        lastDisplayDpi = dpi
+        val (newW, newH) = computeCaptureSize(screenW, screenH)
+        if (newW == captureWidth && newH == captureHeight) return
+
+        captureWidth = newW
+        captureHeight = newH
+
+        val oldReader = imageReader
+        val newReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+        newReader.setOnImageAvailableListener({ r ->
+            if (!captureRunning) return@setOnImageAvailableListener
+            val now = SystemClock.uptimeMillis()
+            val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
+            try {
+                if (now - lastCaptureEmitMs >= FRAME_INTERVAL_MS) {
+                    lastCaptureEmitMs = now
+                    sendPreviewFromImage(img)
+                }
+            } finally {
+                try { img.close() } catch (_: Throwable) {}
+            }
+        }, captureHandler)
+
+        imageReader = newReader
+        virtualDisplay?.resize(captureWidth, captureHeight, dpi)
+        virtualDisplay?.surface = newReader.surface
+        try {
+            oldReader?.setOnImageAvailableListener(null, null)
+            oldReader?.close()
+        } catch (_: Throwable) {}
+    }
+
     private fun sendPreviewFromImage(image: android.media.Image) {
+        if (!screenShareActive) return
         try {
             val plane = image.planes[0]
             val buffer = plane.buffer
+            buffer.rewind()
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * captureWidth
-            val bitmap = Bitmap.createBitmap(
-                captureWidth + rowPadding / pixelStride,
-                captureHeight,
+            val imgW = image.width
+            val imgH = image.height
+            val rowPadding = rowStride - pixelStride * imgW
+            val extraPixels = if (pixelStride > 0 && rowPadding > 0) rowPadding / pixelStride else 0
+
+            val rawBitmap = Bitmap.createBitmap(
+                imgW + extraPixels,
+                imgH,
                 Bitmap.Config.ARGB_8888
             )
-            bitmap.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(bitmap, 0, 0, captureWidth, captureHeight)
-            bitmap.recycle()
-            val jpeg = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, 70, jpeg)
-            cropped.recycle()
+            rawBitmap.copyPixelsFromBuffer(buffer)
 
-            val jpegBytes = jpeg.toByteArray()
-            val base64Jpeg = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-            handler.post { listener.onPreviewFrame(base64Jpeg, captureWidth, captureHeight) }
+            var workBitmap = if (extraPixels > 0) {
+                val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, imgW, imgH)
+                rawBitmap.recycle()
+                cropped
+            } else {
+                rawBitmap
+            }
 
-            val packet = ByteArrayOutputStream()
+            // Adaptive compression so DPJ1 packet stays within WebRTC DataChannel SCTP max message size
+            var quality = 70
+            var jpegBytes = ByteArray(0)
+            for (attempt in 0..3) {
+                val baos = ByteArrayOutputStream()
+                workBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                jpegBytes = baos.toByteArray()
+                if (jpegBytes.size + 8 <= MAX_DPJ1_BYTES) {
+                    break
+                }
+                quality -= 15
+                if (quality < 35 && workBitmap.width > 360) {
+                    val scaledW = (workBitmap.width * 3 / 4) and 1.inv()
+                    val scaledH = (workBitmap.height * 3 / 4) and 1.inv()
+                    val scaled = Bitmap.createScaledBitmap(workBitmap, scaledW.coerceAtLeast(240), scaledH.coerceAtLeast(240), true)
+                    if (scaled !== workBitmap) {
+                        workBitmap.recycle()
+                        workBitmap = scaled
+                    }
+                    quality = 60
+                }
+            }
+            val outW = imgW
+            val outH = imgH
+            workBitmap.recycle()
+
+            val nowLocal = SystemClock.uptimeMillis()
+            val frameHash = jpegBytes.contentHashCode()
+            if (frameHash != lastLocalPreviewHash && nowLocal - lastLocalPreviewMs >= 200L) {
+                lastLocalPreviewHash = frameHash
+                lastLocalPreviewMs = nowLocal
+                val base64Jpeg = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                mainHandler.post { listener.onPreviewFrame(base64Jpeg, outW, outH) }
+            }
+
+            val packet = ByteArrayOutputStream(8 + jpegBytes.size)
             packet.write("DPJ1".toByteArray())
             packet.write(
                 byteArrayOf(
-                    (captureWidth and 0xff).toByte(),
-                    ((captureWidth shr 8) and 0xff).toByte(),
-                    (captureHeight and 0xff).toByte(),
-                    ((captureHeight shr 8) and 0xff).toByte()
+                    (outW and 0xff).toByte(),
+                    ((outW shr 8) and 0xff).toByte(),
+                    (outH and 0xff).toByte(),
+                    ((outH shr 8) and 0xff).toByte()
                 )
             )
             packet.write(jpegBytes)
+            val packetBytes = packet.toByteArray()
+            lastPreviewPacket = packetBytes
+
             val ch = previewChannel
-            if (ch != null && ch.state() == DataChannel.State.OPEN && ch.bufferedAmount() < 1024 * 1024) {
-                ch.send(DataChannel.Buffer(ByteBuffer.wrap(packet.toByteArray()), true))
+            if (ch != null && ch.state() == DataChannel.State.OPEN && ch.bufferedAmount() < 256 * 1024) {
+                sendPreviewPacket(ch, packetBytes)
             }
         } catch (e: Throwable) {
             Log.w(TAG, "sendPreviewFromImage error", e)
         }
     }
 
+    private fun sendPreviewPacket(ch: DataChannel, packetBytes: ByteArray) {
+        try {
+            val ok = ch.send(DataChannel.Buffer(ByteBuffer.wrap(packetBytes), true))
+            if (ok) {
+                lastPreviewSendMs = SystemClock.uptimeMillis()
+            } else {
+                Log.w(TAG, "previewChannel.send returned false (size=\${packetBytes.size})")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "previewChannel.send exception: \${e.message}")
+        }
+    }
+
     private fun createOffer() {
         val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
         }
         pc?.createOffer(object : SdpObserver by simpleCreateSdpObserver(SessionDescription.Type.OFFER) {}, constraints)
     }
@@ -723,17 +1118,17 @@ class DarpanWebRtcBridge(
                 desc ?: return
                 pc?.setLocalDescription(simpleSdpObserver("setLocal"), desc)
                 when (type) {
-                    SessionDescription.Type.OFFER -> handler.post { listener.onLocalOffer(desc.description, remoteDeviceId) }
-                    SessionDescription.Type.ANSWER -> handler.post { listener.onLocalAnswer(desc.description, remoteDeviceId) }
+                    SessionDescription.Type.OFFER -> mainHandler.post { listener.onLocalOffer(desc.description, remoteDeviceId) }
+                    SessionDescription.Type.ANSWER -> mainHandler.post { listener.onLocalAnswer(desc.description, remoteDeviceId) }
                     else -> {}
                 }
             }
             override fun onSetSuccess() {}
             override fun onCreateFailure(error: String?) {
-                handler.post { listener.onError(error ?: "SDP create error") }
+                mainHandler.post { listener.onError(error ?: "SDP create error") }
             }
             override fun onSetFailure(error: String?) {
-                handler.post { listener.onError(error ?: "SDP set error") }
+                mainHandler.post { listener.onError(error ?: "SDP set error") }
             }
         }
 
@@ -754,14 +1149,23 @@ class DarpanWebRtcBridge(
 const NATIVE_MODULE = `package com.darpan.remote
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
+import android.webkit.MimeTypeMap
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -770,10 +1174,13 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         const val NAME = "DarpanModule"
         private const val TAG = "DarpanNativeModule"
         private const val REQUEST_MEDIA_PROJECTION = 9021
+        private const val REQUEST_PICK_FILE = 9022
+        private const val MAX_PICK_BYTES = 50 * 1024 * 1024
     }
 
     private var bridge: DarpanWebRtcBridge? = null
     private var pendingHostPromise: Promise? = null
+    private var pendingPickPromise: Promise? = null
 
     private val activityListener = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
@@ -781,20 +1188,71 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
                 val promise = pendingHostPromise
                 pendingHostPromise = null
                 if (resultCode == Activity.RESULT_OK && data != null) {
-                    try {
-                        // 1. Start foreground service WITH intent data
-                        DarpanScreenCaptureService.start(reactContext, resultCode, data)
-                        // 2. Start WebRTC host capture
-                        bridge?.startAsHost(resultCode, data)
-                        promise?.resolve(true)
-                    } catch (e: Throwable) {
-                        Log.e(TAG, "Failed starting host screen capture", e)
-                        DarpanScreenCaptureService.stop(reactContext)
-                        promise?.reject("START_HOST_ERROR", e.message ?: "Failed to start capture")
+                    // Wait for foreground service to invoke startForeground(MEDIA_PROJECTION)
+                    // BEFORE calling MediaProjectionManager.getMediaProjection (Android 10-15+ requirement)
+                    DarpanScreenCaptureService.startAndAwaitForeground(reactContext) { ready ->
+                        if (!ready) {
+                            DarpanScreenCaptureService.stop(reactContext)
+                            promise?.reject("FGS_ERROR", "Screen capture foreground service failed to start")
+                            return@startAndAwaitForeground
+                        }
+                        try {
+                            val ok = bridge?.startAsHost(resultCode, data) ?: false
+                            if (ok) {
+                                promise?.resolve(true)
+                            } else {
+                                DarpanScreenCaptureService.stop(reactContext)
+                                promise?.reject("START_HOST_ERROR", "Failed to start MediaProjection virtual display")
+                            }
+                        } catch (e: Throwable) {
+                            Log.e(TAG, "Failed starting host screen capture", e)
+                            DarpanScreenCaptureService.stop(reactContext)
+                            promise?.reject("START_HOST_ERROR", e.message ?: "Failed to start capture")
+                        }
                     }
                 } else {
                     DarpanScreenCaptureService.stop(reactContext)
                     promise?.reject("PROJECTION_DENIED", "Screen capture permission was denied")
+                }
+            } else if (requestCode == REQUEST_PICK_FILE) {
+                val promise = pendingPickPromise
+                pendingPickPromise = null
+                if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                    val uri = data.data!!
+                    Thread {
+                        try {
+                            val resolver = reactContext.contentResolver
+                            var name = "file_\${System.currentTimeMillis()}"
+                            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                if (cursor.moveToFirst()) {
+                                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                    if (idx >= 0) {
+                                        val n = cursor.getString(idx)
+                                        if (!n.isNullOrBlank()) name = n
+                                    }
+                                }
+                            }
+                            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                            if (bytes == null) {
+                                promise?.reject("READ_ERROR", "Unable to read selected file")
+                                return@Thread
+                            }
+                            if (bytes.size > MAX_PICK_BYTES) {
+                                promise?.reject("FILE_TOO_LARGE", "Selected file exceeds 50 MB limit")
+                                return@Thread
+                            }
+                            val result = Arguments.createMap().apply {
+                                putString("name", name)
+                                putInt("size", bytes.size)
+                                putString("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                            }
+                            promise?.resolve(result)
+                        } catch (e: Throwable) {
+                            promise?.reject("PICK_ERROR", e.message ?: "Failed reading file")
+                        }
+                    }.start()
+                } else {
+                    promise?.resolve(null)
                 }
             }
         }
@@ -884,6 +1342,31 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun configureIce(stunUrl: String, turnUrl: String, turnUser: String, turnPass: String) {
+        bridge?.configureIce(stunUrl, turnUrl, turnUser, turnPass)
+    }
+
+    @ReactMethod
+    fun setHostControlEnabled(enabled: Boolean) {
+        bridge?.setHostControlEnabled(enabled)
+    }
+
+    @ReactMethod
+    fun setScreenShareActive(active: Boolean) {
+        bridge?.setScreenShareActive(active)
+    }
+
+    @ReactMethod
+    fun resetHostPeerConnection(promise: Promise) {
+        try {
+            bridge?.resetPeerConnectionForHost()
+            promise.resolve(true)
+        } catch (e: Throwable) {
+            promise.reject("RESET_HOST_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
     fun requestScreenCapture(promise: Promise) {
         val activity = reactContext.currentActivity
         if (activity == null) {
@@ -895,6 +1378,7 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
             promise.reject("NO_MGR", "MediaProjectionManager unavailable")
             return
         }
+        pendingHostPromise?.reject("CANCELLED", "Superseded by a new screen capture request")
         pendingHostPromise = promise
         try {
             activity.startActivityForResult(mgr.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
@@ -948,9 +1432,9 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
     fun handleRemoteIce(candidate: ReadableMap, promise: Promise) {
         try {
             val json = JSONObject().apply {
-                put("candidate", candidate.getString("candidate"))
-                put("sdpMid", candidate.getString("sdpMid"))
-                put("sdpMLineIndex", candidate.getInt("sdpMLineIndex"))
+                put("candidate", candidate.getString("candidate") ?: "")
+                put("sdpMid", if (candidate.hasKey("sdpMid") && !candidate.isNull("sdpMid")) candidate.getString("sdpMid") else "0")
+                put("sdpMLineIndex", if (candidate.hasKey("sdpMLineIndex") && !candidate.isNull("sdpMLineIndex")) candidate.getInt("sdpMLineIndex") else 0)
             }
             bridge?.handleRemoteIce(json)
             promise.resolve(true)
@@ -988,15 +1472,113 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         try {
             val bytes = Base64.decode(base64Payload, Base64.NO_WRAP)
             bridge?.sendControlPayload(bytes)
-        } catch (e: Exception) {}
+        } catch (_: Exception) {}
     }
 
     @ReactMethod
-    fun sendFileBase64(base64Chunk: String) {
+    fun sendFileBase64(base64Chunk: String, promise: Promise) {
         try {
             val bytes = Base64.decode(base64Chunk, Base64.NO_WRAP)
-            bridge?.sendFileBinary(bytes)
-        } catch (e: Exception) {}
+            val ok = bridge?.sendFileBinary(bytes) ?: false
+            promise.resolve(ok)
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun getFilesBufferedAmount(promise: Promise) {
+        promise.resolve((bridge?.getFilesBufferedAmount() ?: 0L).toDouble())
+    }
+
+    @ReactMethod
+    fun isFilesChannelOpen(promise: Promise) {
+        promise.resolve(bridge?.isFilesChannelOpen() ?: false)
+    }
+
+    @ReactMethod
+    fun pickFile(promise: Promise) {
+        val activity = reactContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Current activity is null")
+            return
+        }
+        pendingPickPromise?.resolve(null)
+        pendingPickPromise = promise
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            activity.startActivityForResult(intent, REQUEST_PICK_FILE)
+        } catch (e: Throwable) {
+            pendingPickPromise = null
+            promise.reject("PICK_INTENT_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun saveFileToDownloads(fileName: String, base64Data: String, promise: Promise) {
+        Thread {
+            try {
+                val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "darpan_file" }
+                val bytes = Base64.decode(base64Data, Base64.NO_WRAP)
+                val ext = safeName.substringAfterLast('.', "").lowercase()
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Darpan")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = reactContext.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("Failed to create MediaStore download entry")
+                    resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw IllegalStateException("Failed to open output stream")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+
+                    val result = Arguments.createMap().apply {
+                        putString("uri", uri.toString())
+                        putString("displayPath", "Downloads/Darpan/" + safeName)
+                    }
+                    promise.resolve(result)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Darpan")
+                    if (!dir.exists()) dir.mkdirs()
+                    val outFile = File(dir, safeName)
+                    FileOutputStream(outFile).use { it.write(bytes) }
+                    val result = Arguments.createMap().apply {
+                        putString("uri", Uri.fromFile(outFile).toString())
+                        putString("displayPath", outFile.absolutePath)
+                    }
+                    promise.resolve(result)
+                }
+            } catch (e: Throwable) {
+                promise.reject("SAVE_ERROR", e.message ?: "Failed saving file")
+            }
+        }.start()
+    }
+
+    @ReactMethod
+    fun openSavedFile(uriString: String, promise: Promise) {
+        try {
+            val uri = Uri.parse(uriString)
+            val mime = reactContext.contentResolver.getType(uri) ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Throwable) {
+            promise.reject("OPEN_ERROR", e.message ?: "No app found to open this file")
+        }
     }
 
     @ReactMethod
@@ -1041,122 +1623,123 @@ class DarpanPackage : ReactPackage {
 `;
 
 function withDarpanNative(config) {
-  // 1. Strings XML
-  config = withStringsXml(config, (config) => {
-    config.modResults = config.modResults || { resources: {} };
-    config.modResults.resources = config.modResults.resources || {};
-    const strings = config.modResults.resources.string || [];
-    const addString = (name, value) => {
-      if (!strings.some((s) => s.$ && s.$.name === name)) {
-        strings.push({ $: { name }, _: value });
-      }
-    };
-    addString('accessibility_service_description', 'Allows Darpan Desktop to remotely perform touch gestures.');
-    addString('screen_share_notification_title', 'Darpan Screen Sharing');
-    addString('screen_share_notification_text', 'Sharing screen to remote session');
-    config.modResults.resources.string = strings;
-    return config;
-  });
+    // 1. Strings XML
+    config = withStringsXml(config, (config) => {
+        config.modResults = config.modResults || { resources: {} };
+        config.modResults.resources = config.modResults.resources || {};
+        const strings = config.modResults.resources.string || [];
+        const addString = (name, value) => {
+            if (!strings.some((s) => s.$ && s.$.name === name)) {
+                strings.push({ $: { name }, _: value });
+            }
+        };
+        addString('accessibility_service_description', 'Allows Darpan Desktop to remotely perform touch gestures.');
+        addString('screen_share_notification_title', 'Darpan Screen Sharing');
+        addString('screen_share_notification_text', 'Sharing screen to remote session');
+        config.modResults.resources.string = strings;
+        return config;
+    });
 
-  // 2. Android Manifest
-  config = withAndroidManifest(config, (config) => {
-    const manifest = config.modResults.manifest;
-    manifest['uses-permission'] = manifest['uses-permission'] || [];
+    // 2. Android Manifest
+    config = withAndroidManifest(config, (config) => {
+        const manifest = config.modResults.manifest;
+        manifest['uses-permission'] = manifest['uses-permission'] || [];
 
-    const addPerm = (name) => {
-      if (!manifest['uses-permission'].some((p) => p.$ && p.$['android:name'] === name)) {
-        manifest['uses-permission'].push({ $: { 'android:name': name } });
-      }
-    };
+        const addPerm = (name) => {
+            if (!manifest['uses-permission'].some((p) => p.$ && p.$['android:name'] === name)) {
+                manifest['uses-permission'].push({ $: { 'android:name': name } });
+            }
+        };
 
-    addPerm('android.permission.INTERNET');
-    addPerm('android.permission.ACCESS_NETWORK_STATE');
-    addPerm('android.permission.FOREGROUND_SERVICE');
-    addPerm('android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION');
+        addPerm('android.permission.INTERNET');
+        addPerm('android.permission.ACCESS_NETWORK_STATE');
+        addPerm('android.permission.FOREGROUND_SERVICE');
+        addPerm('android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION');
+        addPerm('android.permission.POST_NOTIFICATIONS');
 
-    const app = manifest.application[0];
-    app.service = app.service || [];
+        const app = manifest.application[0];
+        app.service = app.service || [];
 
-    // Accessibility Service
-    if (!app.service.some((s) => s.$ && s.$['android:name'] === '.DarpanAccessibilityService')) {
-      app.service.push({
-        $: {
-          'android:name': '.DarpanAccessibilityService',
-          'android:permission': 'android.permission.BIND_ACCESSIBILITY_SERVICE',
-          'android:exported': 'false',
-        },
-        'intent-filter': [
-          { action: [{ $: { 'android:name': 'android.accessibilityservice.AccessibilityService' } }] },
-        ],
-        'meta-data': [
-          { $: { 'android:name': 'android.accessibilityservice', 'android:resource': '@xml/accessibility_service_config' } },
-        ],
-      });
-    }
+        // Accessibility Service
+        if (!app.service.some((s) => s.$ && s.$['android:name'] === '.DarpanAccessibilityService')) {
+            app.service.push({
+                $: {
+                    'android:name': '.DarpanAccessibilityService',
+                    'android:permission': 'android.permission.BIND_ACCESSIBILITY_SERVICE',
+                    'android:exported': 'false',
+                },
+                'intent-filter': [
+                    { action: [{ $: { 'android:name': 'android.accessibilityservice.AccessibilityService' } }] },
+                ],
+                'meta-data': [
+                    { $: { 'android:name': 'android.accessibilityservice', 'android:resource': '@xml/accessibility_service_config' } },
+                ],
+            });
+        }
 
-    // Screen Capture Foreground Service
-    if (!app.service.some((s) => s.$ && s.$['android:name'] === '.DarpanScreenCaptureService')) {
-      app.service.push({
-        $: {
-          'android:name': '.DarpanScreenCaptureService',
-          'android:foregroundServiceType': 'mediaProjection',
-          'android:exported': 'false',
-        },
-      });
-    }
+        // Screen Capture Foreground Service
+        if (!app.service.some((s) => s.$ && s.$['android:name'] === '.DarpanScreenCaptureService')) {
+            app.service.push({
+                $: {
+                    'android:name': '.DarpanScreenCaptureService',
+                    'android:foregroundServiceType': 'mediaProjection',
+                    'android:exported': 'false',
+                },
+            });
+        }
 
-    return config;
-  });
+        return config;
+    });
 
-  // 3. app/build.gradle
-  config = withAppBuildGradle(config, (config) => {
-    const dep = "implementation 'io.getstream:stream-webrtc-android:1.1.3'";
-    if (!config.modResults.contents.includes('stream-webrtc-android')) {
-      config.modResults.contents += `
+    // 3. app/build.gradle
+    config = withAppBuildGradle(config, (config) => {
+        const dep = "implementation 'io.getstream:stream-webrtc-android:1.1.3'";
+        if (!config.modResults.contents.includes('stream-webrtc-android')) {
+            config.modResults.contents += `
 dependencies {
     ${dep}
 }
 `;
-    }
+        }
+        return config;
+    });
+
+    // 4. MainApplication.kt
+    config = withMainApplication(config, (config) => {
+        if (!config.modResults.contents.includes('DarpanPackage()')) {
+            config.modResults.contents = config.modResults.contents.replace(
+                'PackageList(this).packages.apply {',
+                'PackageList(this).packages.apply {\n          add(DarpanPackage())'
+            );
+        }
+        return config;
+    });
+
+    // 5. Native source files
+    config = withDangerousMod(config, [
+        'android',
+        async (config) => {
+            const resXmlDir = path.join(config.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'xml');
+            if (!fs.existsSync(resXmlDir)) {
+                fs.mkdirSync(resXmlDir, { recursive: true });
+            }
+            fs.writeFileSync(path.join(resXmlDir, 'accessibility_service_config.xml'), ACCESSIBILITY_SERVICE_XML, 'utf8');
+
+            const kotlinDir = path.join(config.modRequest.platformProjectRoot, 'app', 'src', 'main', 'java', 'com', 'darpan', 'remote');
+            if (!fs.existsSync(kotlinDir)) {
+                fs.mkdirSync(kotlinDir, { recursive: true });
+            }
+            fs.writeFileSync(path.join(kotlinDir, 'DarpanAccessibilityService.kt'), ACCESSIBILITY_KOTLIN_SERVICE, 'utf8');
+            fs.writeFileSync(path.join(kotlinDir, 'DarpanScreenCaptureService.kt'), SCREEN_CAPTURE_SERVICE, 'utf8');
+            fs.writeFileSync(path.join(kotlinDir, 'DarpanWebRtcBridge.kt'), WEBRTC_BRIDGE, 'utf8');
+            fs.writeFileSync(path.join(kotlinDir, 'DarpanNativeModule.kt'), NATIVE_MODULE, 'utf8');
+            fs.writeFileSync(path.join(kotlinDir, 'DarpanPackage.kt'), PACKAGE_FILE, 'utf8');
+
+            return config;
+        },
+    ]);
+
     return config;
-  });
-
-  // 4. MainApplication.kt
-  config = withMainApplication(config, (config) => {
-    if (!config.modResults.contents.includes('DarpanPackage()')) {
-      config.modResults.contents = config.modResults.contents.replace(
-        'PackageList(this).packages.apply {',
-        'PackageList(this).packages.apply {\n          add(DarpanPackage())'
-      );
-    }
-    return config;
-  });
-
-  // 5. Native source files
-  config = withDangerousMod(config, [
-    'android',
-    async (config) => {
-      const resXmlDir = path.join(config.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'xml');
-      if (!fs.existsSync(resXmlDir)) {
-        fs.mkdirSync(resXmlDir, { recursive: true });
-      }
-      fs.writeFileSync(path.join(resXmlDir, 'accessibility_service_config.xml'), ACCESSIBILITY_SERVICE_XML, 'utf8');
-
-      const kotlinDir = path.join(config.modRequest.platformProjectRoot, 'app', 'src', 'main', 'java', 'com', 'darpan', 'remote');
-      if (!fs.existsSync(kotlinDir)) {
-        fs.mkdirSync(kotlinDir, { recursive: true });
-      }
-      fs.writeFileSync(path.join(kotlinDir, 'DarpanAccessibilityService.kt'), ACCESSIBILITY_KOTLIN_SERVICE, 'utf8');
-      fs.writeFileSync(path.join(kotlinDir, 'DarpanScreenCaptureService.kt'), SCREEN_CAPTURE_SERVICE, 'utf8');
-      fs.writeFileSync(path.join(kotlinDir, 'DarpanWebRtcBridge.kt'), WEBRTC_BRIDGE, 'utf8');
-      fs.writeFileSync(path.join(kotlinDir, 'DarpanNativeModule.kt'), NATIVE_MODULE, 'utf8');
-      fs.writeFileSync(path.join(kotlinDir, 'DarpanPackage.kt'), PACKAGE_FILE, 'utf8');
-
-      return config;
-    },
-  ]);
-
-  return config;
 }
 
 module.exports = withDarpanNative;

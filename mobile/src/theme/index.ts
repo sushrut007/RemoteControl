@@ -1,41 +1,40 @@
 export const colors = {
-  // Backgrounds
-  background: '#0A0E13',
-  backgroundElevated: '#121A24',
-  backgroundCard: '#162232',
-  backgroundInput: '#0F1722',
-  backgroundOverlay: 'rgba(10, 14, 19, 0.85)',
+  // Refined Zinc / Graphite surfaces
+  background: '#09090B',
+  backgroundElevated: '#111114',
+  backgroundCard: '#18181B',
+  backgroundInput: '#0E0E11',
+  backgroundOverlay: 'rgba(9, 9, 11, 0.90)',
 
-  // Borders
-  border: '#243044',
-  borderLight: '#32435F',
-  borderFocus: '#00ADB5',
+  // Hairline borders
+  border: '#27272A',
+  borderLight: '#3F3F46',
+  borderFocus: '#3B82F6',
 
-  // Primary brand (Darpan Teal)
-  primary: '#00ADB5',
-  primaryDark: '#0E7490',
-  primaryLight: '#39C5BB',
-  primaryText: '#000000',
+  // Controlled Cobalt primary accent
+  primary: '#3B82F6',
+  primaryDark: '#2563EB',
+  primaryLight: '#60A5FA',
+  primaryText: '#FFFFFF',
 
-  // Status colors
-  success: '#10B981',
-  successBg: 'rgba(16, 185, 129, 0.15)',
-  warning: '#F59E0B',
-  warningBg: 'rgba(245, 158, 11, 0.15)',
+  // Restrained semantic states
+  success: '#22C55E',
+  successBg: 'rgba(34, 197, 94, 0.12)',
+  warning: '#EAB308',
+  warningBg: 'rgba(234, 179, 8, 0.12)',
   danger: '#EF4444',
-  dangerBg: 'rgba(239, 68, 68, 0.15)',
+  dangerBg: 'rgba(239, 68, 68, 0.12)',
   info: '#3B82F6',
-  infoBg: 'rgba(59, 130, 246, 0.15)',
+  infoBg: 'rgba(59, 130, 246, 0.12)',
 
   // Text
-  text: '#FFFFFF',
-  textSecondary: '#94A3B8',
-  textMuted: '#64748B',
-  textDisabled: '#475569',
+  text: '#FAFAFA',
+  textSecondary: '#A1A1AA',
+  textMuted: '#71717A',
+  textDisabled: '#52525B',
 
-  // Accents
-  accent: '#6366F1',
-  cardShadow: 'rgba(0, 0, 0, 0.4)',
+  accent: '#60A5FA',
+  cardShadow: 'rgba(0, 0, 0, 0.35)',
 };
 
 export const spacing = {
@@ -52,11 +51,11 @@ export const typography = {
   fontSizes: {
     xs: 11,
     sm: 13,
-    md: 15,
-    lg: 17,
-    xl: 20,
+    md: 14,
+    lg: 16,
+    xl: 19,
     xxl: 24,
-    xxxl: 30,
+    xxxl: 28,
   },
   fontWeights: {
     regular: '400' as const,
@@ -68,8 +67,8 @@ export const typography = {
 
 export const borderRadius = {
   sm: 6,
-  md: 10,
-  lg: 14,
-  xl: 18,
+  md: 8,
+  lg: 10,
+  xl: 14,
   full: 9999,
 };

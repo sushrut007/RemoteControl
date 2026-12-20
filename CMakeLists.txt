@@ -59,6 +59,22 @@ qt_add_resources(Darpan darpan_styles
     PREFIX /
     FILES
         Ui/styles/darpan_dark.qss
+        assets/Darpan.png
+        assets/icons/attach_file.svg
+        assets/icons/cast.svg
+        assets/icons/cast_connected.svg
+        assets/icons/close.svg
+        assets/icons/content_copy.svg
+        assets/icons/fullscreen.svg
+        assets/icons/gamepad.svg
+        assets/icons/keyboard.svg
+        assets/icons/lock.svg
+        assets/icons/login.svg
+        assets/icons/meeting_room.svg
+        assets/icons/monitor.svg
+        assets/icons/power_settings_new.svg
+        assets/icons/settings.svg
+        assets/icons/wifi_tethering.svg
 )
 
 target_include_directories(Darpan PRIVATE

@@ -20,6 +20,17 @@ export interface LocalIceEvent {
   sdpMLineIndex: number;
 }
 
+export interface PickedFileResult {
+  name: string;
+  size: number;
+  base64: string;
+}
+
+export interface SavedFileResult {
+  uri: string;
+  displayPath: string;
+}
+
 export interface DarpanNativeListeners {
   onLocalOffer?: (sdp: string, targetDeviceId: string) => void;
   onLocalAnswer?: (sdp: string, targetDeviceId: string) => void;
@@ -82,6 +93,33 @@ class DarpanNativeBridge {
     );
   }
 
+  configureIce(stunUrl: string, turnUrl: string, turnUser: string, turnPass: string) {
+    if (this.isAvailable && typeof DarpanModule.configureIce === 'function') {
+      DarpanModule.configureIce(stunUrl || '', turnUrl || '', turnUser || '', turnPass || '');
+    }
+  }
+
+  setHostControlEnabled(enabled: boolean) {
+    if (this.isAvailable && typeof DarpanModule.setHostControlEnabled === 'function') {
+      DarpanModule.setHostControlEnabled(enabled);
+    }
+  }
+
+  setScreenShareActive(active: boolean) {
+    if (this.isAvailable && typeof DarpanModule.setScreenShareActive === 'function') {
+      DarpanModule.setScreenShareActive(active);
+    }
+  }
+
+  async resetHostPeerConnection(): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.resetHostPeerConnection !== 'function') return false;
+    try {
+      return await DarpanModule.resetHostPeerConnection();
+    } catch {
+      return false;
+    }
+  }
+
   async requestScreenCapture(): Promise<boolean> {
     if (!this.isAvailable) return false;
     try {
@@ -96,7 +134,7 @@ class DarpanNativeBridge {
     if (!this.isAvailable) return false;
     try {
       return await DarpanModule.startAsClient(remoteDeviceId);
-    } catch (e) {
+    } catch {
       return false;
     }
   }
@@ -105,7 +143,7 @@ class DarpanNativeBridge {
     if (!this.isAvailable) return false;
     try {
       return await DarpanModule.createOffer(targetDeviceId);
-    } catch (e) {
+    } catch {
       return false;
     }
   }
@@ -114,7 +152,7 @@ class DarpanNativeBridge {
     if (!this.isAvailable) return false;
     try {
       return await DarpanModule.handleRemoteOffer(sdp);
-    } catch (e) {
+    } catch {
       return false;
     }
   }
@@ -123,16 +161,20 @@ class DarpanNativeBridge {
     if (!this.isAvailable) return false;
     try {
       return await DarpanModule.handleRemoteAnswer(sdp);
-    } catch (e) {
+    } catch {
       return false;
     }
   }
 
-  async handleRemoteIce(candidate: { candidate: string; sdpMid: string; sdpMLineIndex: number }): Promise<boolean> {
+  async handleRemoteIce(candidate: { candidate: string; sdpMid?: string; sdpMLineIndex?: number }): Promise<boolean> {
     if (!this.isAvailable) return false;
     try {
-      return await DarpanModule.handleRemoteIce(candidate);
-    } catch (e) {
+      return await DarpanModule.handleRemoteIce({
+        candidate: candidate.candidate || '',
+        sdpMid: candidate.sdpMid ?? '0',
+        sdpMLineIndex: candidate.sdpMLineIndex ?? 0,
+      });
+    } catch {
       return false;
     }
   }
@@ -149,9 +191,50 @@ class DarpanNativeBridge {
     }
   }
 
-  sendFileBase64(base64Chunk: string) {
-    if (this.isAvailable) {
-      DarpanModule.sendFileBase64(base64Chunk);
+  async sendFileBase64(base64Chunk: string): Promise<boolean> {
+    if (!this.isAvailable) return false;
+    try {
+      const res = await DarpanModule.sendFileBase64(base64Chunk);
+      return res !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  async getFilesBufferedAmount(): Promise<number> {
+    if (!this.isAvailable || typeof DarpanModule.getFilesBufferedAmount !== 'function') return 0;
+    try {
+      return await DarpanModule.getFilesBufferedAmount();
+    } catch {
+      return 0;
+    }
+  }
+
+  async isFilesChannelOpen(): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.isFilesChannelOpen !== 'function') return false;
+    try {
+      return await DarpanModule.isFilesChannelOpen();
+    } catch {
+      return false;
+    }
+  }
+
+  async pickFile(): Promise<PickedFileResult | null> {
+    if (!this.isAvailable || typeof DarpanModule.pickFile !== 'function') return null;
+    return await DarpanModule.pickFile();
+  }
+
+  async saveFileToDownloads(fileName: string, base64Data: string): Promise<SavedFileResult | null> {
+    if (!this.isAvailable || typeof DarpanModule.saveFileToDownloads !== 'function') return null;
+    return await DarpanModule.saveFileToDownloads(fileName, base64Data);
+  }
+
+  async openSavedFile(uri: string): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.openSavedFile !== 'function') return false;
+    try {
+      return await DarpanModule.openSavedFile(uri);
+    } catch {
+      return false;
     }
   }
 

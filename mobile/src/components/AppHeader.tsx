@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography } from '../theme';
 import { StatusPill } from './StatusPill';
 
@@ -20,7 +21,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const insets = useSafeAreaInsets();
 
   return (
-    <View style={[styles.header, { paddingTop: Math.max(insets.top, 14) }]}>
+    <View style={[styles.header, { paddingTop: Math.max(insets.top, 12) }]}>
       <View style={styles.titleContainer}>
         <Text style={styles.title}>{title}</Text>
         {subtitle && <Text style={styles.subtitle}>{subtitle}</Text>}
@@ -29,7 +30,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         <StatusPill status={status} />
         {onSettingsPress && (
           <TouchableOpacity onPress={onSettingsPress} style={styles.settingsBtn}>
-            <Text style={styles.gearIcon}>⚙</Text>
+            <Ionicons name="settings-outline" size={18} color={colors.textSecondary} />
           </TouchableOpacity>
         )}
       </View>
@@ -53,12 +54,13 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: typography.fontSizes.lg,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
     color: colors.text,
+    letterSpacing: -0.2,
   },
   subtitle: {
     fontSize: typography.fontSizes.xs,
-    color: colors.textSecondary,
+    color: colors.textMuted,
     marginTop: 2,
   },
   rightContainer: {
@@ -68,9 +70,5 @@ const styles = StyleSheet.create({
   },
   settingsBtn: {
     padding: spacing.xs,
-  },
-  gearIcon: {
-    fontSize: 20,
-    color: colors.textSecondary,
   },
 });

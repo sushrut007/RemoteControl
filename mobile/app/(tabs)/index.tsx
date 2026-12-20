@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,8 @@ import {
   TextInput,
   ScrollView,
   Alert,
+  PermissionsAndroid,
+  Platform,
 } from 'react-native';
 import { colors, spacing, typography, borderRadius } from '../../src/theme';
 import { Card, PrimaryButton, StatusPill, AppHeader } from '../../src/components';
@@ -18,14 +20,33 @@ export default function HostTab() {
   const router = useRouter();
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
+  const awaitingHostRoomRef = useRef(false);
 
   const signalingStatus = useSessionStore((s) => s.signalingStatus);
   const roomId = useSessionStore((s) => s.roomId);
   const role = useSessionStore((s) => s.role);
   const members = useSessionStore((s) => s.members);
   const incomingRequests = useSessionStore((s) => s.incomingControlRequests);
+  const lastError = useSessionStore((s) => s.lastError);
 
   const isHost = role === 'host';
+
+  useEffect(() => {
+    if (awaitingHostRoomRef.current && isHost && roomId) {
+      awaitingHostRoomRef.current = false;
+      setLoading(false);
+      router.push('/host-session');
+    }
+  }, [isHost, roomId, router]);
+
+  useEffect(() => {
+    if (awaitingHostRoomRef.current && lastError) {
+      awaitingHostRoomRef.current = false;
+      setLoading(false);
+      DarpanNative.stopSession();
+      Alert.alert('Host Error', lastError);
+    }
+  }, [lastError]);
 
   const handleCreateRoom = async () => {
     if (signalingStatus !== 'connected') {
@@ -33,6 +54,12 @@ export default function HostTab() {
       return;
     }
     setLoading(true);
+
+    if (Platform.OS === 'android' && Platform.Version >= 33) {
+      try {
+        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+      } catch (_) {}
+    }
 
     if (DarpanNative.isAvailable) {
       const granted = await DarpanNative.requestScreenCapture();
@@ -43,62 +70,59 @@ export default function HostTab() {
       }
     }
 
+    awaitingHostRoomRef.current = true;
     coordinator.createRoom(pin ? pin.trim() : undefined);
-    setTimeout(() => {
-      setLoading(false);
-      router.push('/host-session');
-    }, 600);
   };
 
   const handleStopSharing = () => {
+    awaitingHostRoomRef.current = false;
+    setLoading(false);
     coordinator.leaveRoom();
   };
 
   return (
     <View style={styles.container}>
       <AppHeader
-        title="Darpan Host"
-        subtitle="Share phone screen & allow Desktop control"
+        title="Host Device"
+        subtitle="Share screen and allow Desktop control"
         status={signalingStatus}
       />
 
       <ScrollView contentContainerStyle={styles.content}>
         {isHost ? (
-          /* Active Host Card */
           <Card variant="elevated" style={styles.activeCard}>
             <View style={styles.roomHeader}>
               <Text style={styles.roomLabel}>Active Room Code</Text>
-              <StatusPill status="connected" label="Hosting Screen" />
+              <StatusPill status="connected" label="Hosting" />
             </View>
 
             <Text style={styles.roomCodeText}>{roomId}</Text>
 
             <Text style={styles.helperText}>
-              Enter this Room Code on Darpan Desktop to view and control this device.
+              Enter this code on Darpan Desktop to view and control this phone.
             </Text>
 
-            {/* Connected Members */}
             <View style={styles.membersSection}>
-              <Text style={styles.sectionTitle}>Connected Desktop Peers ({members.length})</Text>
+              <Text style={styles.sectionTitle}>Participants ({members.length})</Text>
               {members.length === 0 ? (
-                <Text style={styles.mutedText}>Waiting for desktop to join room...</Text>
+                <Text style={styles.mutedText}>Waiting for desktop to join...</Text>
               ) : (
                 members.map((m) => (
                   <View key={m.device_id} style={styles.memberRow}>
-                    <View>
+                    <View style={styles.memberMeta}>
                       <Text style={styles.memberName}>{m.display_name}</Text>
-                      <Text style={styles.memberRole}>{m.role} • {m.control_state}</Text>
+                      <Text style={styles.memberRole}>{m.role} · {m.control_state}</Text>
                     </View>
                     {m.control_state === 'control_granted' ? (
                       <PrimaryButton
-                        title="Revoke Control"
+                        title="Revoke"
                         variant="danger"
                         style={styles.controlBtn}
                         onPress={() => coordinator.revokeControl(m.device_id)}
                       />
                     ) : (
                       <PrimaryButton
-                        title="Grant Control"
+                        title="Grant"
                         variant="primary"
                         style={styles.controlBtn}
                         onPress={() => coordinator.grantControl(m.device_id)}
@@ -109,21 +133,18 @@ export default function HostTab() {
               )}
             </View>
 
-            {/* Pending Control Requests */}
             {incomingRequests.length > 0 && (
               <View style={styles.requestsBox}>
-                <Text style={styles.requestAlertTitle}>⚠️ Desktop Requesting Remote Control</Text>
+                <Text style={styles.requestAlertTitle}>Remote Control Request</Text>
                 {incomingRequests.map((req) => (
                   <View key={req.deviceId} style={styles.requestItem}>
-                    <Text style={styles.reqText}>{req.displayName} wants to control this phone.</Text>
-                    <View style={styles.reqActions}>
-                      <PrimaryButton
-                        title="Grant Control"
-                        variant="primary"
-                        style={styles.reqBtn}
-                        onPress={() => coordinator.grantControl(req.deviceId)}
-                      />
-                    </View>
+                    <Text style={styles.reqText}>{req.displayName} wants to control this device.</Text>
+                    <PrimaryButton
+                      title="Grant Control"
+                      variant="primary"
+                      style={styles.reqBtn}
+                      onPress={() => coordinator.grantControl(req.deviceId)}
+                    />
                   </View>
                 ))}
               </View>
@@ -131,7 +152,7 @@ export default function HostTab() {
 
             <View style={styles.actionRow}>
               <PrimaryButton
-                title="View Live Host Canvas"
+                title="Open Host View"
                 variant="outline"
                 style={styles.flexBtn}
                 onPress={() => router.push('/host-session')}
@@ -145,18 +166,17 @@ export default function HostTab() {
             </View>
           </Card>
         ) : (
-          /* Create Room Form */
           <Card style={styles.card}>
-            <Text style={styles.cardTitle}>Start Phone Screen Share</Text>
+            <Text style={styles.cardTitle}>Share Phone Screen</Text>
             <Text style={styles.cardDesc}>
-              Host this Android device so you can view the phone on your Desktop PC and remotely control Android apps via accessibility gestures.
+              Create a room so your Desktop PC can view this screen and perform clicks, swipes, and file transfers.
             </Text>
 
             <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Room Security PIN (Optional)</Text>
+              <Text style={styles.inputLabel}>Security PIN (Optional)</Text>
               <TextInput
                 style={styles.input}
-                placeholder="4-digit PIN (e.g. 1234)"
+                placeholder="4–8 digit PIN"
                 placeholderTextColor={colors.textMuted}
                 value={pin}
                 onChangeText={setPin}
@@ -174,11 +194,10 @@ export default function HostTab() {
           </Card>
         )}
 
-        {/* Info Card */}
         <Card variant="outlined" style={styles.infoCard}>
-          <Text style={styles.infoTitle}>💡 Desktop Remote Control Feature</Text>
+          <Text style={styles.infoTitle}>Peer-to-Peer Control</Text>
           <Text style={styles.infoText}>
-            When desktop joins as controller, mouse clicks and swipes on Darpan Desktop are sent over the <Text style={styles.highlight}>darpan.control</Text> WebRTC channel and injected on this Android device using Accessibility gestures.
+            Input events travel directly over the WebRTC <Text style={styles.highlight}>darpan.control</Text> DataChannel and execute through Android Accessibility gestures when control is granted.
           </Text>
         </Card>
       </ScrollView>
@@ -200,11 +219,11 @@ const styles = StyleSheet.create({
   },
   activeCard: {
     gap: spacing.lg,
-    borderColor: colors.primary,
+    borderColor: colors.borderLight,
   },
   cardTitle: {
     fontSize: typography.fontSizes.xl,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
     color: colors.text,
   },
   cardDesc: {
@@ -218,20 +237,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   roomLabel: {
-    fontSize: typography.fontSizes.sm,
-    color: colors.textSecondary,
+    fontSize: typography.fontSizes.xs,
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
   },
   roomCodeText: {
-    fontSize: 36,
+    fontSize: 32,
     fontWeight: typography.fontWeights.bold,
-    color: colors.primary,
+    color: colors.text,
     letterSpacing: 4,
     textAlign: 'center',
-    marginVertical: spacing.sm,
+    marginVertical: spacing.xs,
+    fontVariant: ['tabular-nums'],
   },
   helperText: {
     fontSize: typography.fontSizes.xs,
-    color: colors.textMuted,
+    color: colors.textSecondary,
     textAlign: 'center',
   },
   membersSection: {
@@ -241,9 +263,11 @@ const styles = StyleSheet.create({
     paddingTop: spacing.md,
   },
   sectionTitle: {
-    fontSize: typography.fontSizes.sm,
+    fontSize: typography.fontSizes.xs,
     fontWeight: typography.fontWeights.semibold,
-    color: colors.textSecondary,
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   memberRow: {
     flexDirection: 'row',
@@ -252,15 +276,22 @@ const styles = StyleSheet.create({
     backgroundColor: colors.backgroundInput,
     padding: spacing.md,
     borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  memberMeta: {
+    flex: 1,
+    marginRight: spacing.sm,
   },
   memberName: {
     fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.semibold,
+    fontWeight: typography.fontWeights.medium,
     color: colors.text,
   },
   memberRole: {
     fontSize: typography.fontSizes.xs,
-    color: colors.textSecondary,
+    color: colors.textMuted,
+    marginTop: 2,
   },
   controlBtn: {
     height: 36,
@@ -271,24 +302,20 @@ const styles = StyleSheet.create({
     borderRadius: borderRadius.md,
     padding: spacing.md,
     borderWidth: 1,
-    borderColor: colors.warning,
+    borderColor: 'rgba(234, 179, 8, 0.35)',
     gap: spacing.sm,
   },
   requestAlertTitle: {
     color: colors.warning,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
     fontSize: typography.fontSizes.sm,
   },
   requestItem: {
-    gap: spacing.xs,
+    gap: spacing.sm,
   },
   reqText: {
     color: colors.text,
     fontSize: typography.fontSizes.sm,
-  },
-  reqActions: {
-    flexDirection: 'row',
-    marginTop: spacing.xs,
   },
   reqBtn: {
     height: 36,
@@ -308,7 +335,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   input: {
-    height: 48,
+    height: 46,
     backgroundColor: colors.backgroundInput,
     borderRadius: borderRadius.md,
     borderWidth: 1,
@@ -318,17 +345,17 @@ const styles = StyleSheet.create({
     fontSize: typography.fontSizes.md,
   },
   createBtn: {
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
   },
   mutedText: {
     color: colors.textMuted,
     fontSize: typography.fontSizes.sm,
   },
   infoCard: {
-    gap: spacing.sm,
+    gap: spacing.xs,
   },
   infoTitle: {
-    color: colors.primary,
+    color: colors.text,
     fontWeight: typography.fontWeights.semibold,
     fontSize: typography.fontSizes.sm,
   },
@@ -339,6 +366,6 @@ const styles = StyleSheet.create({
   },
   highlight: {
     color: colors.text,
-    fontWeight: typography.fontWeights.semibold,
+    fontWeight: typography.fontWeights.medium,
   },
 });

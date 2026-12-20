@@ -6,11 +6,13 @@ import {
   TextInput,
   ScrollView,
   Alert,
+  Linking,
 } from 'react-native';
 import { colors, spacing, typography, borderRadius } from '../../src/theme';
 import { Card, PrimaryButton, AppHeader } from '../../src/components';
-import { useSettingsStore } from '../../src/store/settingsStore';
+import { useSettingsStore, DEFAULT_SIGNALING_URL } from '../../src/store/settingsStore';
 import { coordinator } from '../../src/services/sessionCoordinator';
+import { DarpanNative } from '../../src/services/native/DarpanNative';
 
 export default function SettingsTab() {
   const settings = useSettingsStore();
@@ -33,67 +35,63 @@ export default function SettingsTab() {
 
   return (
     <View style={styles.container}>
-      <AppHeader title="Settings" subtitle="Connection & Accessibility configuration" />
+      <AppHeader title="Settings" subtitle="Connection & permissions" />
 
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Device Info */}
         <Card style={styles.card}>
           <Text style={styles.sectionTitle}>Device Identification</Text>
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Device Display Name</Text>
+            <Text style={styles.inputLabel}>Display Name</Text>
             <TextInput
               style={styles.input}
               value={deviceName}
               onChangeText={setDeviceName}
-              placeholder="e.g. Sushrut Phone"
+              placeholder="e.g. Android Phone"
               placeholderTextColor={colors.textMuted}
             />
           </View>
         </Card>
 
-        {/* Signaling Configuration */}
         <Card style={styles.card}>
           <Text style={styles.sectionTitle}>Signaling Server</Text>
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>WebSocket Server URL</Text>
+            <Text style={styles.inputLabel}>WebSocket URL</Text>
             <TextInput
               style={styles.input}
               value={signalingUrl}
               onChangeText={setSignalingUrl}
-              placeholder="ws://10.0.2.2:8765 or wss://..."
+              placeholder="wss://..."
               placeholderTextColor={colors.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
             />
           </View>
 
-          {/* Quick presets */}
-          <Text style={styles.presetLabel}>Quick Presets:</Text>
+          <Text style={styles.presetLabel}>Presets</Text>
           <View style={styles.presetRow}>
             <PrimaryButton
-              title="Emulator (10.0.2.2)"
+              title="Emulator"
               variant="outline"
               style={styles.presetBtn}
               onPress={() => handlePreset('ws://10.0.2.2:8765')}
             />
             <PrimaryButton
-              title="Localhost (127.0.0.1)"
+              title="Localhost"
               variant="outline"
               style={styles.presetBtn}
               onPress={() => handlePreset('ws://127.0.0.1:8765')}
             />
             <PrimaryButton
-              title="Cloud Production"
+              title="Cloud"
               variant="outline"
               style={styles.presetBtn}
-              onPress={() => handlePreset('wss://remotecontrol.sushrutmakes.qzz.io')}
+              onPress={() => handlePreset(DEFAULT_SIGNALING_URL)}
             />
           </View>
         </Card>
 
-        {/* STUN / TURN NAT Traversal */}
         <Card style={styles.card}>
-          <Text style={styles.sectionTitle}>WebRTC ICE Servers</Text>
+          <Text style={styles.sectionTitle}>WebRTC ICE</Text>
           <View style={styles.inputGroup}>
             <Text style={styles.inputLabel}>STUN Server URL</Text>
             <TextInput
@@ -107,21 +105,34 @@ export default function SettingsTab() {
           </View>
         </Card>
 
-        {/* Accessibility Remote Control Guide */}
         <Card variant="elevated" style={styles.accessCard}>
-          <Text style={styles.accessTitle}>📱 Android Remote Control Setup</Text>
+          <Text style={styles.accessTitle}>Android Accessibility Setup</Text>
           <Text style={styles.accessDesc}>
-            To allow the Desktop PC to click, swipe, and control this phone:
+            Required only when Desktop controls this Android device:
           </Text>
           <View style={styles.stepsList}>
-            <Text style={styles.stepItem}>1. Install standalone APK built with Expo EAS.</Text>
-            <Text style={styles.stepItem}>2. Go to Android Settings &gt; Accessibility.</Text>
-            <Text style={styles.stepItem}>3. Enable "Darpan Remote Control Service".</Text>
-            <Text style={styles.stepItem}>4. Host a room and click "Grant Control" when Desktop connects.</Text>
+            <Text style={styles.stepItem}>1. If Android blocks Accessibility ("App was denied access"): open App Info, tap the top-right menu, and choose Allow restricted settings.</Text>
+            <Text style={styles.stepItem}>2. Open Accessibility Settings and enable Darpan Remote Control Service.</Text>
+            <Text style={styles.stepItem}>3. Host a room and grant control when Desktop connects.</Text>
           </View>
+          {DarpanNative.isAvailable && (
+            <View style={styles.accessActions}>
+              <PrimaryButton
+                title="1. App Info"
+                variant="outline"
+                style={styles.flexBtn}
+                onPress={() => Linking.openSettings()}
+              />
+              <PrimaryButton
+                title="2. Accessibility"
+                variant="primary"
+                style={styles.flexBtn}
+                onPress={() => DarpanNative.openAccessibilitySettings()}
+              />
+            </View>
+          )}
         </Card>
 
-        {/* Save & Reset Actions */}
         <View style={styles.actionRow}>
           <PrimaryButton
             title="Save & Reconnect"
@@ -133,8 +144,13 @@ export default function SettingsTab() {
             title="Reset Defaults"
             variant="outline"
             style={styles.flexBtn}
-            onPress={() => {
-              settings.resetDefaults();
+            onPress={async () => {
+              await settings.resetDefaults();
+              const fresh = useSettingsStore.getState();
+              setDeviceName(fresh.deviceName);
+              setSignalingUrl(fresh.signalingUrl);
+              setStunUrl(fresh.stunUrl);
+              coordinator.connectSignaling();
               Alert.alert('Reset', 'Settings restored to defaults.');
             }}
           />
@@ -157,9 +173,11 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   sectionTitle: {
-    fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.bold,
-    color: colors.text,
+    fontSize: typography.fontSizes.xs,
+    fontWeight: typography.fontWeights.semibold,
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   inputGroup: {
     gap: spacing.xs,
@@ -169,7 +187,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   input: {
-    height: 48,
+    height: 46,
     backgroundColor: colors.backgroundInput,
     borderRadius: borderRadius.md,
     borderWidth: 1,
@@ -181,7 +199,6 @@ const styles = StyleSheet.create({
   presetLabel: {
     fontSize: typography.fontSizes.xs,
     color: colors.textMuted,
-    marginTop: spacing.xs,
   },
   presetRow: {
     flexDirection: 'row',
@@ -189,29 +206,35 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   presetBtn: {
-    height: 36,
-    paddingHorizontal: spacing.sm,
+    height: 34,
+    paddingHorizontal: spacing.md,
   },
   accessCard: {
     gap: spacing.sm,
-    borderColor: colors.primary,
+    borderColor: colors.borderLight,
   },
   accessTitle: {
-    color: colors.primary,
+    color: colors.text,
     fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
   },
   accessDesc: {
     color: colors.textSecondary,
     fontSize: typography.fontSizes.xs,
   },
   stepsList: {
-    gap: 4,
+    gap: 6,
     marginTop: 4,
   },
   stepItem: {
-    color: colors.text,
+    color: colors.textSecondary,
     fontSize: typography.fontSizes.xs,
+    lineHeight: 18,
+  },
+  accessActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
   },
   actionRow: {
     flexDirection: 'row',

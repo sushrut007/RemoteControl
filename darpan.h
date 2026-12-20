@@ -95,6 +95,8 @@ private:
     QPushButton *m_toggleScreenShareBtn = nullptr;
     QLabel *m_captureBackendLabel = nullptr;
     QPushButton *m_fullscreenVideoBtn = nullptr;
+    QPushButton *m_detachVideoBtn = nullptr;
+    QFrame *m_detachedPlaceholder = nullptr;
     QWidget *m_videoPanel = nullptr;
     FileTransferPanel *m_fileTransferPanel = nullptr;
     QTabWidget *m_roomSessionTabs = nullptr;

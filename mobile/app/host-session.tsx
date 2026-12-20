@@ -1,19 +1,24 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
-  Image,
   StyleSheet,
   ScrollView,
+  LayoutChangeEvent,
+  AppState,
+  Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { colors, spacing, typography, borderRadius } from '../src/theme';
-import { Card, PrimaryButton, StatusPill } from '../src/components';
+import { Card, PrimaryButton, StatusPill, SmoothFrameImage } from '../src/components';
 import { useSessionStore } from '../src/store/sessionStore';
 import { coordinator } from '../src/services/sessionCoordinator';
+import { DarpanNative } from '../src/services/native/DarpanNative';
+import { computeContainRect, mapNormalizedToPoint } from '../src/utils/touchMapping';
 
 export default function HostSessionScreen() {
   const router = useRouter();
+  const [previewLayout, setPreviewLayout] = useState({ width: 0, height: 0 });
 
   const roomId = useSessionStore((s) => s.roomId);
   const members = useSessionStore((s) => s.members);
@@ -22,18 +27,55 @@ export default function HostSessionScreen() {
   const streamWidth = useSessionStore((s) => s.streamWidth);
   const streamHeight = useSessionStore((s) => s.streamHeight);
   const rtcConnected = useSessionStore((s) => s.rtcConnected);
+  const screenShareActive = useSessionStore((s) => s.screenShareActive);
+  const accessibilityGranted = useSessionStore((s) => s.accessibilityGranted);
+  const incomingRequests = useSessionStore((s) => s.incomingControlRequests);
+  const setAccessibilityGranted = useSessionStore((s) => s.setAccessibilityGranted);
 
   const desktopPeer = members.find((m) => m.role !== 'host');
+
+  useEffect(() => {
+    const refreshAccessibility = async () => {
+      if (DarpanNative.isAvailable) {
+        const granted = await DarpanNative.isAccessibilityGranted();
+        setAccessibilityGranted(granted);
+      }
+    };
+    refreshAccessibility();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        refreshAccessibility();
+      }
+    });
+    return () => sub.remove();
+  }, [setAccessibilityGranted]);
 
   const handleStopHosting = () => {
     coordinator.leaveRoom();
     router.replace('/(tabs)');
   };
 
+  const handleTogglePauseShare = () => {
+    coordinator.setScreenShareActive(!screenShareActive);
+  };
+
+  const handlePreviewLayout = (e: LayoutChangeEvent) => {
+    setPreviewLayout({
+      width: e.nativeEvent.layout.width,
+      height: e.nativeEvent.layout.height,
+    });
+  };
+
+  const containRect = computeContainRect(
+    previewLayout.width,
+    previewLayout.height,
+    streamWidth,
+    streamHeight
+  );
+
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Host Status Card */}
         <Card variant="elevated" style={styles.statusCard}>
           <View style={styles.cardHeader}>
             <View>
@@ -41,63 +83,128 @@ export default function HostSessionScreen() {
               <Text style={styles.roomCode}>{roomId || '---'}</Text>
             </View>
             <StatusPill
-              status={rtcConnected ? 'connected' : 'connecting'}
-              label={rtcConnected ? 'Streaming Live' : 'Broadcasting'}
+              status={!screenShareActive ? 'disconnected' : rtcConnected ? 'connected' : 'connecting'}
+              label={!screenShareActive ? 'Paused' : rtcConnected ? 'Streaming' : 'Waiting'}
             />
           </View>
 
           <Text style={styles.hintText}>
-            Darpan Desktop can now receive this phone's screen and send remote clicks & gestures.
+            Join with this room code on Darpan Desktop to view this device and send remote input.
           </Text>
+
+          <View style={styles.actionRow}>
+            <PrimaryButton
+              title={screenShareActive ? 'Pause Sharing' : 'Resume Sharing'}
+              variant={screenShareActive ? 'outline' : 'primary'}
+              style={styles.flexBtn}
+              onPress={handleTogglePauseShare}
+            />
+            <PrimaryButton
+              title="File Transfer"
+              variant="outline"
+              style={styles.flexBtn}
+              onPress={() => router.push('/(tabs)/files')}
+            />
+          </View>
         </Card>
 
-        {/* Live Screen Preview & Remote Touch Monitor */}
+        {DarpanNative.isAvailable && !accessibilityGranted && (
+          <Card variant="outlined" style={styles.accessCard}>
+            <Text style={styles.accessTitle}>Accessibility Permission Required</Text>
+            <Text style={styles.accessHint}>
+              If Android shows "App was denied access" (Restricted Setting):{'\n'}
+              1. Open App Info, tap the top-right menu, and select Allow restricted settings.{'\n'}
+              2. Open Accessibility Settings and turn on Darpan Remote Control Service.
+            </Text>
+            <View style={styles.actionRow}>
+              <PrimaryButton
+                title="1. App Info"
+                variant="outline"
+                style={styles.flexBtn}
+                onPress={() => Linking.openSettings()}
+              />
+              <PrimaryButton
+                title="2. Accessibility"
+                variant="primary"
+                style={styles.flexBtn}
+                onPress={() => DarpanNative.openAccessibilitySettings()}
+              />
+            </View>
+          </Card>
+        )}
+
+        {incomingRequests.length > 0 && (
+          <Card variant="elevated" style={styles.requestCard}>
+            <Text style={styles.requestTitle}>Remote Control Requested</Text>
+            {incomingRequests.map((req) => (
+              <View key={req.deviceId} style={styles.peerRow}>
+                <Text style={styles.peerName}>{req.displayName} requested control</Text>
+                <PrimaryButton
+                  title="Grant"
+                  variant="primary"
+                  style={styles.btn}
+                  onPress={() => coordinator.grantControl(req.deviceId)}
+                />
+              </View>
+            ))}
+          </Card>
+        )}
+
         <Card style={styles.canvasCard}>
           <View style={styles.previewHeader}>
-            <Text style={styles.canvasTitle}>Live Screen Broadcast Preview</Text>
-            <Text style={styles.resBadge}>
-              {streamWidth && streamHeight ? `${streamWidth}x${streamHeight}` : 'Capturing'}
-            </Text>
+            <Text style={styles.canvasTitle}>Local Screen Preview</Text>
+            <View style={styles.resPill}>
+              <Text style={styles.resBadge}>
+                {streamWidth && streamHeight ? `${streamWidth}x${streamHeight}` : 'Capturing'}
+              </Text>
+            </View>
           </View>
 
-          <View style={styles.touchArea}>
-            {previewBase64 ? (
-              <Image
-                source={{ uri: previewBase64 }}
-                style={styles.previewImage}
-                resizeMode="contain"
-              />
+          <View style={styles.touchArea} onLayout={handlePreviewLayout}>
+            {previewBase64 && screenShareActive ? (
+              <SmoothFrameImage uri={previewBase64} style={styles.previewImage} />
             ) : (
               <View style={styles.previewPlaceholder}>
-                <Text style={styles.touchAreaHint}>Screen capture loop active</Text>
-                <Text style={styles.touchAreaSub}>Frames will render here when captured</Text>
+                <Text style={styles.touchAreaHint}>
+                  {screenShareActive ? 'Starting screen capture...' : 'Screen sharing paused'}
+                </Text>
+                <Text style={styles.touchAreaSub}>
+                  {screenShareActive
+                    ? 'Captured frames will appear here momentarily'
+                    : 'Tap Resume Sharing to continue broadcasting'}
+                </Text>
               </View>
             )}
 
-            {/* Injected touch ripples overlay */}
-            {touchIndicators.map((ind) => (
-              <View
-                key={ind.id}
-                style={[
-                  styles.ripple,
-                  { left: Math.min(260, Math.max(10, ind.x * 0.7)), top: Math.min(320, Math.max(10, ind.y * 0.45)) },
-                ]}
-              >
-                <View style={styles.rippleInner} />
-              </View>
-            ))}
+            {touchIndicators.map((ind) => {
+              const pt = mapNormalizedToPoint(ind.nx, ind.ny, containRect);
+              return (
+                <View
+                  key={ind.id}
+                  pointerEvents="none"
+                  style={[
+                    styles.ripple,
+                    {
+                      left: Math.max(0, pt.x - 16),
+                      top: Math.max(0, pt.y - 16),
+                    },
+                  ]}
+                >
+                  <View style={styles.rippleInner} />
+                </View>
+              );
+            })}
           </View>
         </Card>
 
-        {/* Desktop Peer Control Permissions */}
         <Card style={styles.peerCard}>
-          <Text style={styles.peerCardTitle}>Desktop Controller</Text>
+          <Text style={styles.peerCardTitle}>Connected Controller</Text>
           {desktopPeer ? (
             <View style={styles.peerRow}>
               <View style={styles.peerMeta}>
                 <Text style={styles.peerName}>{desktopPeer.display_name}</Text>
                 <Text style={styles.peerState}>
-                  Control: {desktopPeer.control_state === 'control_granted' ? 'Allowed ✓' : 'View Only 👁'}
+                  {desktopPeer.control_state === 'control_granted' ? 'Control granted' : 'View only'}
                 </Text>
               </View>
 
@@ -150,20 +257,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   roomCodeLabel: {
-    color: colors.textSecondary,
+    color: colors.textMuted,
     fontSize: typography.fontSizes.xs,
     textTransform: 'uppercase',
+    letterSpacing: 0.8,
   },
   roomCode: {
-    color: colors.primary,
+    color: colors.text,
     fontSize: typography.fontSizes.xxl,
     fontWeight: typography.fontWeights.bold,
     letterSpacing: 2,
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   hintText: {
     color: colors.textSecondary,
     fontSize: typography.fontSizes.sm,
     lineHeight: 20,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  flexBtn: {
+    flex: 1,
+    height: 40,
+  },
+  accessCard: {
+    gap: spacing.sm,
+    borderColor: 'rgba(234, 179, 8, 0.35)',
+    backgroundColor: colors.warningBg,
+  },
+  accessTitle: {
+    color: colors.warning,
+    fontSize: typography.fontSizes.sm,
+    fontWeight: typography.fontWeights.semibold,
+  },
+  accessHint: {
+    color: colors.textSecondary,
+    fontSize: typography.fontSizes.xs,
+    lineHeight: 19,
+  },
+  requestCard: {
+    gap: spacing.sm,
+    borderColor: colors.primary,
+  },
+  requestTitle: {
+    color: colors.primaryLight,
+    fontSize: typography.fontSizes.sm,
+    fontWeight: typography.fontWeights.semibold,
   },
   canvasCard: {
     gap: spacing.sm,
@@ -176,16 +319,25 @@ const styles = StyleSheet.create({
   canvasTitle: {
     color: colors.text,
     fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
+  },
+  resPill: {
+    backgroundColor: colors.backgroundInput,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   resBadge: {
-    color: colors.primary,
+    color: colors.textSecondary,
     fontSize: typography.fontSizes.xs,
-    fontWeight: typography.fontWeights.semibold,
+    fontWeight: typography.fontWeights.medium,
+    fontVariant: ['tabular-nums'],
   },
   touchArea: {
     height: 340,
-    backgroundColor: '#0a0f16',
+    backgroundColor: '#050507',
     borderRadius: borderRadius.md,
     overflow: 'hidden',
     justifyContent: 'center',
@@ -207,26 +359,26 @@ const styles = StyleSheet.create({
   touchAreaHint: {
     color: colors.textSecondary,
     fontSize: typography.fontSizes.sm,
-    fontWeight: typography.fontWeights.semibold,
+    fontWeight: typography.fontWeights.medium,
   },
   touchAreaSub: {
     color: colors.textMuted,
     fontSize: typography.fontSizes.xs,
+    textAlign: 'center',
   },
   ripple: {
     position: 'absolute',
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(0, 173, 181, 0.35)',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(59, 130, 246, 0.3)',
     justifyContent: 'center',
     alignItems: 'center',
-    pointerEvents: 'none',
   },
   rippleInner: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     backgroundColor: colors.primary,
   },
   peerCard: {
@@ -235,28 +387,30 @@ const styles = StyleSheet.create({
   peerCardTitle: {
     color: colors.text,
     fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.bold,
+    fontWeight: typography.fontWeights.semibold,
   },
   peerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.sm,
   },
   peerMeta: {
     flex: 1,
   },
   peerName: {
+    flex: 1,
     color: colors.text,
     fontSize: typography.fontSizes.md,
-    fontWeight: typography.fontWeights.semibold,
+    fontWeight: typography.fontWeights.medium,
   },
   peerState: {
-    color: colors.textSecondary,
+    color: colors.textMuted,
     fontSize: typography.fontSizes.xs,
     marginTop: 2,
   },
   btn: {
-    height: 36,
+    height: 38,
     paddingHorizontal: spacing.md,
   },
   mutedText: {
