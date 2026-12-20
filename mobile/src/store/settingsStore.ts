@@ -4,6 +4,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 export interface RecentRoom {
   roomId: string;
   pin?: string;
+  pinRequired?: boolean;
+  role?: 'host' | 'controller';
   lastConnected: number;
 }
 
@@ -21,7 +23,7 @@ export interface SettingsState {
   setSignalingUrl: (url: string) => void;
   setStunUrl: (url: string) => void;
   setTurnConfig: (url: string, user: string, pass: string) => void;
-  addRecentRoom: (roomId: string, pin?: string) => void;
+  addRecentRoom: (roomId: string, pin?: string, role?: 'host' | 'controller', pinRequired?: boolean) => void;
   removeRecentRoom: (roomId: string) => void;
   setAccessibilityGranted: (granted: boolean) => void;
   loadSettings: () => Promise<void>;
@@ -72,10 +74,19 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     get().saveCurrentState();
   },
 
-  addRecentRoom: (roomId, pin) => {
+  addRecentRoom: (roomId, pin, role = 'controller', pinRequired) => {
+    const code = roomId.trim().toUpperCase();
+    if (!code) return;
     const list = get().recentRooms || [];
-    const existing = list.filter((r) => r && r.roomId !== roomId);
-    const updated = [{ roomId, pin, lastConnected: Date.now() }, ...existing].slice(0, 5);
+    const existing = list.filter((r) => r && r.roomId !== code);
+    const entry: RecentRoom = {
+      roomId: code,
+      pin: pin || undefined,
+      pinRequired: pinRequired ?? Boolean(pin),
+      role,
+      lastConnected: Date.now(),
+    };
+    const updated = [entry, ...existing].slice(0, 8);
     set({ recentRooms: updated });
     get().saveCurrentState();
   },
@@ -119,10 +130,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   resetDefaults: async () => {
-    set(DEFAULT_SETTINGS);
-    try {
-      await AsyncStorage.removeItem(STORAGE_KEY);
-    } catch (_) {}
+    const preservedRooms = get().recentRooms || [];
+    set({ ...DEFAULT_SETTINGS, recentRooms: preservedRooms });
+    await get().saveCurrentState();
   },
 
   saveCurrentState: async () => {

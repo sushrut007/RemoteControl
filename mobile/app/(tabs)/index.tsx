@@ -5,13 +5,16 @@ import {
   StyleSheet,
   TextInput,
   ScrollView,
+  TouchableOpacity,
   Alert,
   PermissionsAndroid,
   Platform,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, borderRadius } from '../../src/theme';
 import { Card, PrimaryButton, StatusPill, AppHeader } from '../../src/components';
 import { useSessionStore } from '../../src/store/sessionStore';
+import { useSettingsStore, RecentRoom } from '../../src/store/settingsStore';
 import { coordinator } from '../../src/services/sessionCoordinator';
 import { DarpanNative } from '../../src/services/native/DarpanNative';
 import { useRouter } from 'expo-router';
@@ -28,6 +31,8 @@ export default function HostTab() {
   const members = useSessionStore((s) => s.members);
   const incomingRequests = useSessionStore((s) => s.incomingControlRequests);
   const lastError = useSessionStore((s) => s.lastError);
+  const recentRooms = useSettingsStore((s) => s.recentRooms);
+  const removeRecentRoom = useSettingsStore((s) => s.removeRecentRoom);
 
   const isHost = role === 'host';
 
@@ -194,6 +199,48 @@ export default function HostTab() {
           </Card>
         )}
 
+        {!isHost && recentRooms.length > 0 && (
+          <Card style={styles.card}>
+            <Text style={styles.sectionTitle}>Recent Rooms</Text>
+            {recentRooms.map((r: RecentRoom) => (
+              <View key={r.roomId} style={styles.memberRow}>
+                <View style={styles.memberMeta}>
+                  <Text style={styles.memberName}>{r.roomId}</Text>
+                  <Text style={styles.memberRole}>
+                    {r.role === 'host' ? 'Hosted' : 'Joined'}
+                    {r.pinRequired ? ' · PIN' : ''}
+                    {' · '}
+                    {new Date(r.lastConnected).toLocaleDateString()}
+                  </Text>
+                </View>
+                <PrimaryButton
+                  title="Rejoin"
+                  variant="outline"
+                  style={styles.controlBtn}
+                  onPress={() => {
+                    if (signalingStatus !== 'connected') {
+                      Alert.alert('Signaling Offline', 'Waiting for connection to signaling server.');
+                      return;
+                    }
+                    if (r.pinRequired && !r.pin) {
+                      router.push('/(tabs)/join');
+                      return;
+                    }
+                    coordinator.joinRoom(r.roomId, r.pin);
+                    router.push('/(tabs)/join');
+                  }}
+                />
+                <TouchableOpacity
+                  style={styles.removeRecentBtn}
+                  onPress={() => removeRecentRoom(r.roomId)}
+                >
+                  <Ionicons name="close-outline" size={18} color={colors.textMuted} />
+                </TouchableOpacity>
+              </View>
+            ))}
+          </Card>
+        )}
+
         <Card variant="outlined" style={styles.infoCard}>
           <Text style={styles.infoTitle}>Peer-to-Peer Control</Text>
           <Text style={styles.infoText}>
@@ -296,6 +343,10 @@ const styles = StyleSheet.create({
   controlBtn: {
     height: 36,
     paddingHorizontal: spacing.md,
+  },
+  removeRecentBtn: {
+    padding: spacing.xs,
+    marginLeft: spacing.xs,
   },
   requestsBox: {
     backgroundColor: colors.warningBg,

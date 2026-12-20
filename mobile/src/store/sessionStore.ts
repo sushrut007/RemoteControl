@@ -37,6 +37,7 @@ export interface SessionState {
   // WebRTC & Preview
   rtcConnected: boolean;
   screenShareActive: boolean;
+  capturePausedBySystem: boolean;
   accessibilityGranted: boolean;
   latestPreviewFrame: PreviewFrame | null;
   previewBase64: string | null;
@@ -63,6 +64,7 @@ export interface SessionState {
   setHostDeviceId: (hostDeviceId: string) => void;
   setRtcConnected: (connected: boolean) => void;
   setScreenShareActive: (active: boolean) => void;
+  setCapturePausedBySystem: (paused: boolean) => void;
   setAccessibilityGranted: (granted: boolean) => void;
   setPreviewFrame: (frame: PreviewFrame | { base64: string; width: number; height: number; jpegBytes?: Uint8Array }) => void;
   clearPreviewFrame: () => void;
@@ -87,6 +89,7 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   rtcConnected: false,
   screenShareActive: true,
+  capturePausedBySystem: false,
   accessibilityGranted: false,
   latestPreviewFrame: null,
   previewBase64: null,
@@ -112,6 +115,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       members,
       lastError: null,
       screenShareActive: true,
+      capturePausedBySystem: false,
       controlState: role === 'host' ? 'granted' : 'none',
     }),
 
@@ -123,6 +127,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       hostDeviceId: '',
       rtcConnected: false,
       screenShareActive: true,
+      capturePausedBySystem: false,
       latestPreviewFrame: null,
       previewBase64: null,
       controlState: 'none',
@@ -136,6 +141,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   setHostDeviceId: (hostDeviceId) => set({ hostDeviceId }),
   setRtcConnected: (rtcConnected) => set({ rtcConnected }),
   setScreenShareActive: (screenShareActive) => set({ screenShareActive }),
+  setCapturePausedBySystem: (capturePausedBySystem) => set({ capturePausedBySystem }),
   setAccessibilityGranted: (accessibilityGranted) => set({ accessibilityGranted }),
 
   setPreviewFrame: (frame: any) => {

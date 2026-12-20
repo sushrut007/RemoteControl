@@ -292,21 +292,36 @@ bool DetachedPreviewWindow::nativeEvent(const QByteArray &eventType, void *messa
 
     if (msg->message == WM_NCHITTEST) {
         const POINT ptScreen{GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};
-        const QPoint local = mapFromGlobal(QPoint(ptScreen.x, ptScreen.y));
-        const int border = 8;
-        const bool onLeft = local.x() <= border;
-        const bool onRight = local.x() >= width() - border;
-        const bool onTop = local.y() <= border;
-        const bool onBottom = local.y() >= height() - border;
+        RECT wr{};
+        if (GetWindowRect(reinterpret_cast<HWND>(winId()), &wr)) {
+            const qreal dpr = qMax<qreal>(1.0, devicePixelRatioF());
+            const int border = qMax(6, int(std::round(8.0 * dpr)));
+            const QPoint localLogical(
+                int(std::round(double(ptScreen.x - wr.left) / dpr)),
+                int(std::round(double(ptScreen.y - wr.top) / dpr)));
 
-        if (onTop && onLeft) { *result = HTTOPLEFT; return true; }
-        if (onTop && onRight) { *result = HTTOPRIGHT; return true; }
-        if (onBottom && onLeft) { *result = HTBOTTOMLEFT; return true; }
-        if (onBottom && onRight) { *result = HTBOTTOMRIGHT; return true; }
-        if (onLeft) { *result = HTLEFT; return true; }
-        if (onRight) { *result = HTRIGHT; return true; }
-        if (onTop) { *result = HTTOP; return true; }
-        if (onBottom) { *result = HTBOTTOM; return true; }
+            // Keep overlay control bar fully clickable without edge-resize interference
+            if (m_overlayBar && m_overlayBar->isVisible() && m_overlayBar->geometry().contains(localLogical)) {
+                *result = HTCLIENT;
+                return true;
+            }
+
+            const bool onLeft = ptScreen.x <= wr.left + border;
+            const bool onRight = ptScreen.x >= wr.right - border;
+            const bool onTop = ptScreen.y <= wr.top + border;
+            const bool onBottom = ptScreen.y >= wr.bottom - border;
+
+            if (onTop && onLeft) { *result = HTTOPLEFT; return true; }
+            if (onTop && onRight) { *result = HTTOPRIGHT; return true; }
+            if (onBottom && onLeft) { *result = HTBOTTOMLEFT; return true; }
+            if (onBottom && onRight) { *result = HTBOTTOMRIGHT; return true; }
+            if (onLeft) { *result = HTLEFT; return true; }
+            if (onRight) { *result = HTRIGHT; return true; }
+            if (onTop) { *result = HTTOP; return true; }
+            if (onBottom) { *result = HTBOTTOM; return true; }
+        }
+        *result = HTCLIENT;
+        return true;
     } else if (msg->message == WM_SIZING) {
         auto *r = reinterpret_cast<RECT *>(msg->lParam);
         const double ar = targetAspectRatio();
@@ -391,6 +406,7 @@ VideoDisplayWidget::~VideoDisplayWidget()
 
 void VideoDisplayWidget::applySurfaceStyle()
 {
+    setCursor(Qt::ArrowCursor);
     if (m_detachedActive) {
         m_label->setStyleSheet(QStringLiteral(
             "background-color: #09090b; border: none; border-radius: 0px; color: #a1a1aa;"));
@@ -691,6 +707,8 @@ void VideoDisplayWidget::mouseMoveEvent(QMouseEvent *event)
         if (mapPointerToNormalized(p.x(), p.y(), &nx, &ny)) {
             emit mouseMoveNormalized(nx, ny);
         }
+        event->accept();
+        return;
     }
     QWidget::mouseMoveEvent(event);
 }
@@ -707,6 +725,8 @@ void VideoDisplayWidget::mousePressEvent(QMouseEvent *event)
         if (mapPointerToNormalized(p.x(), p.y(), &nx, &ny)) {
             emit mouseButtonNormalized(btn, true, nx, ny);
         }
+        event->accept();
+        return;
     }
     QWidget::mousePressEvent(event);
 }
@@ -723,6 +743,8 @@ void VideoDisplayWidget::mouseReleaseEvent(QMouseEvent *event)
         if (mapPointerToNormalized(p.x(), p.y(), &nx, &ny)) {
             emit mouseButtonNormalized(btn, false, nx, ny);
         }
+        event->accept();
+        return;
     }
     QWidget::mouseReleaseEvent(event);
 }

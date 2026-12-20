@@ -13,6 +13,9 @@ export class SessionCoordinator {
   private rtc: WebRtcSession;
   private files: FileTransferManager;
   private offeredPeerId: string | null = null;
+  private pendingRoomPin: string | undefined = undefined;
+  private lastJoinAttemptRoomId: string = '';
+  private resumingCapture: boolean = false;
 
   constructor(signalingOverride?: SignalingClient, rtcOverride?: WebRtcSession) {
     this.files = new FileTransferManager();
@@ -126,6 +129,14 @@ export class SessionCoordinator {
             console.warn('onFileBinary processing error:', e);
           }
         },
+        onCaptureStopped: (needsReauth) => {
+          if (this.signaling.currentRole === 'host') {
+            useSessionStore.getState().setCapturePausedBySystem(needsReauth);
+          }
+        },
+        onCaptureResumed: () => {
+          useSessionStore.getState().setCapturePausedBySystem(false);
+        },
         onError: (msg) => {
           useSessionStore.getState().setLastError(msg);
         },
@@ -180,11 +191,19 @@ export class SessionCoordinator {
       },
       onRoomCreated: (roomId: string, _role: string, members: any[]) => {
         this.offeredPeerId = null;
+        this.lastJoinAttemptRoomId = '';
+        const pinUsed = this.pendingRoomPin;
+        this.pendingRoomPin = undefined;
         useSessionStore.getState().setRoom(roomId, 'host', members);
+        useSettingsStore.getState().addRecentRoom(roomId, pinUsed, 'host', Boolean(pinUsed));
       },
       onRoomJoined: (roomId: string, role: string, members: any[]) => {
         this.offeredPeerId = null;
+        this.lastJoinAttemptRoomId = '';
+        const pinUsed = this.pendingRoomPin;
+        this.pendingRoomPin = undefined;
         useSessionStore.getState().setRoom(roomId, role as any, members);
+        useSettingsStore.getState().addRecentRoom(roomId, pinUsed, 'controller', Boolean(pinUsed));
       },
       onRoomLeft: () => {
         this.offeredPeerId = null;
@@ -277,6 +296,10 @@ export class SessionCoordinator {
       },
       onError: (code: string, message: string) => {
         console.warn(`Signaling Error [${code}]:`, message);
+        if (code === 'ROOM_NOT_FOUND' && this.lastJoinAttemptRoomId) {
+          useSettingsStore.getState().removeRecentRoom(this.lastJoinAttemptRoomId);
+          this.lastJoinAttemptRoomId = '';
+        }
         useSessionStore.getState().setLastError(`${code}: ${message}`);
       },
     };
@@ -348,15 +371,34 @@ export class SessionCoordinator {
 
   createRoom(pin?: string) {
     useSessionStore.getState().setLastError(null);
+    this.pendingRoomPin = pin || undefined;
     this.applyIceConfiguration();
     this.signaling.createRoom(pin);
   }
 
   joinRoom(roomId: string, pin?: string) {
     useSessionStore.getState().setLastError(null);
+    this.pendingRoomPin = pin || undefined;
+    this.lastJoinAttemptRoomId = roomId.trim().toUpperCase();
     this.applyIceConfiguration();
     this.signaling.joinRoom(roomId, pin, 'controller');
-    useSettingsStore.getState().addRecentRoom(roomId, pin);
+  }
+
+  async resumeHostCapture(): Promise<boolean> {
+    if (this.resumingCapture) return false;
+    if (this.signaling.currentRole !== 'host') return false;
+    if (!DarpanNative.isAvailable) return false;
+    this.resumingCapture = true;
+    try {
+      const ok = await DarpanNative.resumeScreenCapture();
+      if (ok) {
+        useSessionStore.getState().setCapturePausedBySystem(false);
+        this.signaling.setScreenShare(true);
+      }
+      return ok;
+    } finally {
+      this.resumingCapture = false;
+    }
   }
 
   leaveRoom() {

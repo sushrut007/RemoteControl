@@ -5,11 +5,13 @@ jest.mock('@react-native-async-storage/async-storage', () =>
 import { SessionCoordinator } from '../src/services/sessionCoordinator';
 import { SignalingClient } from '../src/services/signaling/SignalingClient';
 import { useSessionStore } from '../src/store/sessionStore';
+import { useSettingsStore } from '../src/store/settingsStore';
 
 describe('SessionCoordinator signaling & WebRTC offer guard', () => {
   beforeEach(() => {
     useSessionStore.getState().clearRoom();
     useSessionStore.getState().setDeviceId('');
+    useSettingsStore.setState({ recentRooms: [] });
   });
 
   test('host initiates exactly one WebRTC offer when member_joined and room_state both fire', async () => {
@@ -130,5 +132,47 @@ describe('SessionCoordinator signaling & WebRTC offer guard', () => {
       data: JSON.stringify({ type: 'screen_share_state', device_id: 'host-1', active: false }),
     } as any);
     expect(useSessionStore.getState().screenShareActive).toBe(false);
+  });
+
+  test('records recent rooms on room_joined/room_created and removes on ROOM_NOT_FOUND', () => {
+    const fakeRtc: any = {
+      initPeerConnection: jest.fn(),
+      cleanup: jest.fn(),
+      configureIce: jest.fn(),
+      sendControlBinary: jest.fn(),
+      sendFilesBinary: jest.fn(),
+      getFilesBufferedAmount: jest.fn().mockReturnValue(0),
+      handleRemoteOffer: jest.fn(),
+      handleRemoteAnswer: jest.fn(),
+      handleRemoteIce: jest.fn(),
+    };
+    const fakeSignaling = new SignalingClient();
+    const coord = new SessionCoordinator(fakeSignaling, fakeRtc);
+
+    coord.joinRoom('abc12', '4321');
+    // Not stored until server confirms join
+    expect(useSettingsStore.getState().recentRooms.length).toBe(0);
+
+    (fakeSignaling as any).handleMessage({
+      data: JSON.stringify({
+        type: 'room_joined',
+        room_id: 'ABC12',
+        role: 'controller',
+        members: [],
+      }),
+    } as any);
+
+    const rooms = useSettingsStore.getState().recentRooms;
+    expect(rooms.length).toBe(1);
+    expect(rooms[0].roomId).toBe('ABC12');
+    expect(rooms[0].pin).toBe('4321');
+    expect(rooms[0].pinRequired).toBe(true);
+
+    // If a subsequent rejoin gets ROOM_NOT_FOUND, remove it
+    coord.joinRoom('ABC12');
+    (fakeSignaling as any).handleMessage({
+      data: JSON.stringify({ type: 'error', code: 'ROOM_NOT_FOUND', message: 'missing' }),
+    } as any);
+    expect(useSettingsStore.getState().recentRooms.length).toBe(0);
   });
 });

@@ -28,27 +28,40 @@ export default function HostSessionScreen() {
   const streamHeight = useSessionStore((s) => s.streamHeight);
   const rtcConnected = useSessionStore((s) => s.rtcConnected);
   const screenShareActive = useSessionStore((s) => s.screenShareActive);
+  const capturePausedBySystem = useSessionStore((s) => s.capturePausedBySystem);
   const accessibilityGranted = useSessionStore((s) => s.accessibilityGranted);
   const incomingRequests = useSessionStore((s) => s.incomingControlRequests);
   const setAccessibilityGranted = useSessionStore((s) => s.setAccessibilityGranted);
+  const setCapturePausedBySystem = useSessionStore((s) => s.setCapturePausedBySystem);
 
   const desktopPeer = members.find((m) => m.role !== 'host');
 
   useEffect(() => {
-    const refreshAccessibility = async () => {
-      if (DarpanNative.isAvailable) {
-        const granted = await DarpanNative.isAccessibilityGranted();
-        setAccessibilityGranted(granted);
+    const syncNativeState = async () => {
+      if (!DarpanNative.isAvailable) return;
+      const granted = await DarpanNative.isAccessibilityGranted();
+      setAccessibilityGranted(granted);
+
+      const captureActive = await DarpanNative.isHostCaptureActive();
+      if (!captureActive && useSessionStore.getState().role === 'host') {
+        setCapturePausedBySystem(true);
+        await coordinator.resumeHostCapture();
       }
     };
-    refreshAccessibility();
+    syncNativeState();
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        refreshAccessibility();
+        syncNativeState();
       }
     });
     return () => sub.remove();
-  }, [setAccessibilityGranted]);
+  }, [setAccessibilityGranted, setCapturePausedBySystem]);
+
+  useEffect(() => {
+    if (capturePausedBySystem && AppState.currentState === 'active') {
+      coordinator.resumeHostCapture();
+    }
+  }, [capturePausedBySystem]);
 
   const handleStopHosting = () => {
     coordinator.leaveRoom();
@@ -107,6 +120,21 @@ export default function HostSessionScreen() {
             />
           </View>
         </Card>
+
+        {DarpanNative.isAvailable && capturePausedBySystem && (
+          <Card variant="outlined" style={styles.accessCard}>
+            <Text style={styles.accessTitle}>Screen Capture Paused by Device Lock</Text>
+            <Text style={styles.accessHint}>
+              Your room is still connected. Tap Resume Capture to restart screen sharing to the Desktop peer.
+            </Text>
+            <PrimaryButton
+              title="Resume Screen Capture"
+              variant="primary"
+              style={styles.btn}
+              onPress={() => coordinator.resumeHostCapture()}
+            />
+          </Card>
+        )}
 
         {DarpanNative.isAvailable && !accessibilityGranted && (
           <Card variant="outlined" style={styles.accessCard}>

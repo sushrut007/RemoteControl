@@ -177,7 +177,7 @@ class DarpanScreenCaptureService : Service() {
         mainHandler.post {
             notifyPending(isForegroundReady)
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -240,8 +240,11 @@ class DarpanScreenCaptureService : Service() {
 
 const WEBRTC_BRIDGE = `package com.darpan.remote
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -253,6 +256,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Base64
 import android.util.DisplayMetrics
@@ -277,6 +281,8 @@ class DarpanWebRtcBridge(
         fun onDisconnected()
         fun onControlPayload(payloadBase64: String)
         fun onFileBinary(bytes: ByteArray)
+        fun onCaptureStopped(needsReauth: Boolean)
+        fun onCaptureResumed()
         fun onError(message: String)
     }
 
@@ -323,6 +329,10 @@ class DarpanWebRtcBridge(
     @Volatile
     private var captureRunning = false
     @Volatile
+    private var captureNeedsReauth = false
+    @Volatile
+    private var screenReceiverRegistered = false
+    @Volatile
     private var lastCaptureEmitMs = 0L
     @Volatile
     private var lastLocalPreviewMs = 0L
@@ -342,6 +352,34 @@ class DarpanWebRtcBridge(
 
     private val pendingLocalCandidates = mutableListOf<IceCandidate>()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (!isHost) return
+            val action = intent?.action ?: return
+            when (action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    Log.i(TAG, "Screen locked/off while hosting - keeping WebRTC session alive")
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    val km = context.getSystemService(KeyguardManager::class.java)
+                    val locked = km?.isKeyguardLocked == true
+                    if (action == Intent.ACTION_SCREEN_ON && locked) {
+                        return
+                    }
+                    Log.i(TAG, "Device unlocked/awake (action=$action, hasProjection=\${projection != null}, needsReauth=$captureNeedsReauth)")
+                    if (projection != null) {
+                        captureHandler?.post {
+                            restartCaptureKeepingProjection()
+                        }
+                        mainHandler.post { listener.onCaptureResumed() }
+                    } else if (captureNeedsReauth) {
+                        mainHandler.post { listener.onCaptureStopped(true) }
+                    }
+                }
+            }
+        }
+    }
 
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
@@ -406,46 +444,109 @@ class DarpanWebRtcBridge(
         isHost = true
         hostControlGranted = false
         screenShareActive = true
+        captureNeedsReauth = false
+        registerScreenReceiver()
 
         return try {
-            val mgr = context.getSystemService(MediaProjectionManager::class.java)
-            val proj = mgr?.getMediaProjection(resultCode, data)
-            if (proj == null) {
-                mainHandler.post { listener.onError("MediaProjection unavailable") }
-                return false
-            }
-            projection = proj
-
-            ensureCaptureThread()
-
-            // Register MediaProjection.Callback BEFORE createVirtualDisplay (required on Android 14+)
-            proj.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    super.onStop()
-                    Log.i(TAG, "MediaProjection stopped by system")
-                    mainHandler.post {
-                        stop()
-                        listener.onDisconnected()
-                    }
-                }
-            }, captureHandler)
-
             setupPeerConnection()
             createHostChannels()
-
-            // Start local capture immediately so preview window renders right away
-            // (matches Desktop SessionCoordinator::enterRoomUi -> maybeStartHostCapture)
-            val started = startPreviewCaptureLoop()
-            if (!started) {
-                stop()
-                return false
-            }
-            true
+            attachMediaProjectionAndStartCapture(resultCode, data)
         } catch (e: Throwable) {
             Log.e(TAG, "startAsHost failed", e)
             stop()
             mainHandler.post { listener.onError("MediaProjection error: " + (e.message ?: "Unknown error")) }
             false
+        }
+    }
+
+    fun resumeHostCapture(resultCode: Int, data: Intent): Boolean {
+        if (!isHost) return false
+        stopCaptureOnly()
+        captureNeedsReauth = false
+        val ok = attachMediaProjectionAndStartCapture(resultCode, data)
+        if (ok) {
+            mainHandler.post { listener.onCaptureResumed() }
+        }
+        return ok
+    }
+
+    fun isHostCaptureActive(): Boolean {
+        return isHost && captureRunning && projection != null && !captureNeedsReauth
+    }
+
+    private fun attachMediaProjectionAndStartCapture(resultCode: Int, data: Intent): Boolean {
+        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+        val proj = mgr?.getMediaProjection(resultCode, data)
+        if (proj == null) {
+            mainHandler.post { listener.onError("MediaProjection unavailable") }
+            return false
+        }
+        projection = proj
+
+        ensureCaptureThread()
+
+        // Register MediaProjection.Callback BEFORE createVirtualDisplay (required on Android 14+)
+        proj.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                super.onStop()
+                Log.i(TAG, "MediaProjection stopped by system (keeping WebRTC peer alive)")
+                if (projection !== proj) return
+                captureNeedsReauth = true
+                stopCaptureOnly()
+                mainHandler.post {
+                    listener.onCaptureStopped(true)
+                }
+            }
+        }, captureHandler)
+
+        val started = startPreviewCaptureLoop()
+        if (!started) {
+            stopCaptureOnly()
+            return false
+        }
+        return true
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        } catch (e: Throwable) {
+            Log.w(TAG, "registerScreenReceiver failed", e)
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        try {
+            context.unregisterReceiver(screenStateReceiver)
+        } catch (_: Throwable) {}
+        screenReceiverRegistered = false
+    }
+
+    private fun restartCaptureKeepingProjection() {
+        val proj = projection ?: return
+        captureRunning = false
+        captureHandler?.removeCallbacks(heartbeatRunnable)
+        try { virtualDisplay?.release() } catch (_: Throwable) {}
+        try {
+            imageReader?.setOnImageAvailableListener(null, null)
+            imageReader?.close()
+        } catch (_: Throwable) {}
+        virtualDisplay = null
+        imageReader = null
+        if (projection === proj) {
+            startPreviewCaptureLoop()
         }
     }
 
@@ -593,11 +694,8 @@ class DarpanWebRtcBridge(
         pc = null
     }
 
-    fun stop() {
+    private fun stopCaptureOnly() {
         captureRunning = false
-        isPointerDown = false
-        hostControlGranted = false
-        lastPreviewPacket = null
         captureHandler?.removeCallbacks(heartbeatRunnable)
         try {
             virtualDisplay?.release()
@@ -606,12 +704,23 @@ class DarpanWebRtcBridge(
             imageReader?.setOnImageAvailableListener(null, null)
             imageReader?.close()
         } catch (_: Throwable) {}
-        try {
-            projection?.stop()
-        } catch (_: Throwable) {}
+        val proj = projection
+        projection = null
         virtualDisplay = null
         imageReader = null
-        projection = null
+        try {
+            proj?.stop()
+        } catch (_: Throwable) {}
+    }
+
+    fun stop() {
+        unregisterScreenReceiver()
+        isHost = false
+        captureNeedsReauth = false
+        isPointerDown = false
+        hostControlGranted = false
+        lastPreviewPacket = null
+        stopCaptureOnly()
         try {
             captureThread?.quitSafely()
         } catch (_: Throwable) {}
@@ -1002,6 +1111,8 @@ class DarpanWebRtcBridge(
 
     private fun sendPreviewFromImage(image: android.media.Image) {
         if (!screenShareActive) return
+        val pm = context.getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isInteractive) return
         try {
             val plane = image.planes[0]
             val buffer = plane.buffer
@@ -1175,43 +1286,51 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         private const val TAG = "DarpanNativeModule"
         private const val REQUEST_MEDIA_PROJECTION = 9021
         private const val REQUEST_PICK_FILE = 9022
+        private const val REQUEST_RESUME_PROJECTION = 9023
         private const val MAX_PICK_BYTES = 50 * 1024 * 1024
     }
 
     private var bridge: DarpanWebRtcBridge? = null
     private var pendingHostPromise: Promise? = null
+    private var pendingResumePromise: Promise? = null
     private var pendingPickPromise: Promise? = null
 
     private val activityListener = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
-            if (requestCode == REQUEST_MEDIA_PROJECTION) {
-                val promise = pendingHostPromise
-                pendingHostPromise = null
+            if (requestCode == REQUEST_MEDIA_PROJECTION || requestCode == REQUEST_RESUME_PROJECTION) {
+                val isResume = requestCode == REQUEST_RESUME_PROJECTION
+                val promise = if (isResume) pendingResumePromise else pendingHostPromise
+                if (isResume) pendingResumePromise = null else pendingHostPromise = null
+
                 if (resultCode == Activity.RESULT_OK && data != null) {
                     // Wait for foreground service to invoke startForeground(MEDIA_PROJECTION)
                     // BEFORE calling MediaProjectionManager.getMediaProjection (Android 10-15+ requirement)
                     DarpanScreenCaptureService.startAndAwaitForeground(reactContext) { ready ->
                         if (!ready) {
-                            DarpanScreenCaptureService.stop(reactContext)
+                            if (!isResume) DarpanScreenCaptureService.stop(reactContext)
                             promise?.reject("FGS_ERROR", "Screen capture foreground service failed to start")
                             return@startAndAwaitForeground
                         }
                         try {
-                            val ok = bridge?.startAsHost(resultCode, data) ?: false
+                            val ok = if (isResume) {
+                                bridge?.resumeHostCapture(resultCode, data) ?: false
+                            } else {
+                                bridge?.startAsHost(resultCode, data) ?: false
+                            }
                             if (ok) {
                                 promise?.resolve(true)
                             } else {
-                                DarpanScreenCaptureService.stop(reactContext)
+                                if (!isResume) DarpanScreenCaptureService.stop(reactContext)
                                 promise?.reject("START_HOST_ERROR", "Failed to start MediaProjection virtual display")
                             }
                         } catch (e: Throwable) {
                             Log.e(TAG, "Failed starting host screen capture", e)
-                            DarpanScreenCaptureService.stop(reactContext)
+                            if (!isResume) DarpanScreenCaptureService.stop(reactContext)
                             promise?.reject("START_HOST_ERROR", e.message ?: "Failed to start capture")
                         }
                     }
                 } else {
-                    DarpanScreenCaptureService.stop(reactContext)
+                    if (!isResume) DarpanScreenCaptureService.stop(reactContext)
                     promise?.reject("PROJECTION_DENIED", "Screen capture permission was denied")
                 }
             } else if (requestCode == REQUEST_PICK_FILE) {
@@ -1324,6 +1443,17 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
                 sendEvent("onFileBinary", params)
             }
 
+            override fun onCaptureStopped(needsReauth: Boolean) {
+                val params = Arguments.createMap().apply {
+                    putBoolean("needsReauth", needsReauth)
+                }
+                sendEvent("onCaptureStopped", params)
+            }
+
+            override fun onCaptureResumed() {
+                sendEvent("onCaptureResumed", null)
+            }
+
             override fun onError(message: String) {
                 val params = Arguments.createMap().apply {
                     putString("message", message)
@@ -1386,6 +1516,33 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
             pendingHostPromise = null
             promise.reject("CAPTURE_INTENT_ERROR", e.message)
         }
+    }
+
+    @ReactMethod
+    fun resumeScreenCapture(promise: Promise) {
+        val activity = reactContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Current activity is null")
+            return
+        }
+        val mgr = reactContext.getSystemService(MediaProjectionManager::class.java)
+        if (mgr == null) {
+            promise.reject("NO_MGR", "MediaProjectionManager unavailable")
+            return
+        }
+        pendingResumePromise?.reject("CANCELLED", "Superseded by a new resume request")
+        pendingResumePromise = promise
+        try {
+            activity.startActivityForResult(mgr.createScreenCaptureIntent(), REQUEST_RESUME_PROJECTION)
+        } catch (e: Throwable) {
+            pendingResumePromise = null
+            promise.reject("CAPTURE_INTENT_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun isHostCaptureActive(promise: Promise) {
+        promise.resolve(bridge?.isHostCaptureActive() ?: false)
     }
 
     @ReactMethod

@@ -40,6 +40,8 @@ export interface DarpanNativeListeners {
   onWebRtcDisconnected?: () => void;
   onControlPayload?: (payloadBase64: string) => void;
   onFileBinary?: (base64Chunk: string) => void;
+  onCaptureStopped?: (needsReauth: boolean) => void;
+  onCaptureResumed?: () => void;
   onError?: (message: string) => void;
 }
 
@@ -87,6 +89,12 @@ class DarpanNativeBridge {
       DeviceEventEmitter.addListener('onFileBinary', (data) => {
         this.listeners.onFileBinary?.(data?.base64);
       }),
+      DeviceEventEmitter.addListener('onCaptureStopped', (data) => {
+        this.listeners.onCaptureStopped?.(Boolean(data?.needsReauth));
+      }),
+      DeviceEventEmitter.addListener('onCaptureResumed', () => {
+        this.listeners.onCaptureResumed?.();
+      }),
       DeviceEventEmitter.addListener('onError', (data) => {
         this.listeners.onError?.(data?.message);
       })
@@ -126,6 +134,25 @@ class DarpanNativeBridge {
       return await DarpanModule.requestScreenCapture();
     } catch (e: any) {
       console.warn('Screen capture request failed:', e?.message);
+      return false;
+    }
+  }
+
+  async resumeScreenCapture(): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.resumeScreenCapture !== 'function') return false;
+    try {
+      return await DarpanModule.resumeScreenCapture();
+    } catch (e: any) {
+      console.warn('Resume screen capture failed:', e?.message);
+      return false;
+    }
+  }
+
+  async isHostCaptureActive(): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.isHostCaptureActive !== 'function') return true;
+    try {
+      return await DarpanModule.isHostCaptureActive();
+    } catch {
       return false;
     }
   }

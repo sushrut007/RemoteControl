@@ -140,15 +140,27 @@ export default function JoinTab() {
             <Text style={styles.recentTitle}>Recent Rooms</Text>
             {recentRooms.map((room: RecentRoom) => (
               <View key={room.roomId} style={styles.recentItem}>
-                <TouchableOpacity
-                  style={styles.recentInfo}
-                  onPress={() => handleJoin(room.roomId, room.pin)}
-                >
+                <View style={styles.recentInfo}>
                   <Text style={styles.recentCode}>{room.roomId}</Text>
                   <Text style={styles.recentDate}>
+                    {room.role === 'host' ? 'Hosted' : 'Joined'}
+                    {room.pinRequired ? ' · PIN' : ''}
+                    {' · '}
                     {new Date(room.lastConnected).toLocaleDateString()}
                   </Text>
-                </TouchableOpacity>
+                </View>
+                <PrimaryButton
+                  title={room.pinRequired && !room.pin ? 'Join...' : 'Rejoin'}
+                  variant="outline"
+                  style={styles.rejoinBtn}
+                  onPress={() => {
+                    if (room.pinRequired && !room.pin) {
+                      setRoomId(room.roomId);
+                    } else {
+                      handleJoin(room.roomId, room.pin);
+                    }
+                  }}
+                />
                 <TouchableOpacity
                   style={styles.removeBtn}
                   onPress={() => removeRecentRoom(room.roomId)}
@@ -251,12 +263,17 @@ const styles = StyleSheet.create({
   recentItem: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: spacing.sm,
     backgroundColor: colors.backgroundElevated,
     borderRadius: borderRadius.md,
     borderWidth: 1,
     borderColor: colors.border,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
+  },
+  rejoinBtn: {
+    height: 32,
+    paddingHorizontal: spacing.md,
   },
   recentInfo: {
     flex: 1,
