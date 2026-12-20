@@ -716,6 +716,7 @@ void VideoDisplayWidget::mouseMoveEvent(QMouseEvent *event)
 void VideoDisplayWidget::mousePressEvent(QMouseEvent *event)
 {
     if (m_controlEnabled) {
+        setFocus(Qt::MouseFocusReason);
         const uint8_t btn = event->button() == Qt::RightButton  ? 1
                               : event->button() == Qt::MiddleButton ? 2
                                                                     : 0;
@@ -762,6 +763,14 @@ void VideoDisplayWidget::wheelEvent(QWheelEvent *event)
     QWidget::wheelEvent(event);
 }
 
+bool VideoDisplayWidget::focusNextPrevChild(bool next)
+{
+    if (m_controlEnabled) {
+        return false;
+    }
+    return QWidget::focusNextPrevChild(next);
+}
+
 void VideoDisplayWidget::keyPressEvent(QKeyEvent *event)
 {
     if (event->key() == Qt::Key_Escape && m_fullscreenActive) {
@@ -770,7 +779,16 @@ void VideoDisplayWidget::keyPressEvent(QKeyEvent *event)
         return;
     }
     if (m_controlEnabled) {
-        emit keyEvent(uint16_t(event->nativeVirtualKey()), true, event->nativeScanCode() > 0);
+        const quint32 vk = event->nativeVirtualKey();
+        const QString txt = event->text();
+        // Send kKeyText for non-ASCII / IME characters without a standard VK mapping
+        if ((vk == 0 || vk == 0xE7) && !txt.isEmpty()) {
+            emit textInput(txt);
+        } else {
+            emit keyEvent(uint16_t(vk), true, event->nativeScanCode() > 0);
+        }
+        event->accept();
+        return;
     }
     QWidget::keyPressEvent(event);
 }
@@ -778,7 +796,12 @@ void VideoDisplayWidget::keyPressEvent(QKeyEvent *event)
 void VideoDisplayWidget::keyReleaseEvent(QKeyEvent *event)
 {
     if (m_controlEnabled) {
-        emit keyEvent(uint16_t(event->nativeVirtualKey()), false, event->nativeScanCode() > 0);
+        const quint32 vk = event->nativeVirtualKey();
+        if (vk != 0 && vk != 0xE7) {
+            emit keyEvent(uint16_t(vk), false, event->nativeScanCode() > 0);
+        }
+        event->accept();
+        return;
     }
     QWidget::keyReleaseEvent(event);
 }

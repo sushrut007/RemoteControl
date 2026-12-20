@@ -403,6 +403,9 @@ void SessionCoordinator::wireUi()
     connect(video, &VideoDisplayWidget::keyEvent, this, [this](uint16_t vk, bool down, bool extended) {
         m_rtc->sendControlPayload(protocol::packKey(down, vk, extended));
     });
+    connect(video, &VideoDisplayWidget::textInput, this, [this](const QString &text) {
+        m_rtc->sendControlPayload(protocol::packKeyText(text));
+    });
 
     auto *files = m_rtc->fileTransfer();
     auto *panel = m_window->fileTransferPanel();

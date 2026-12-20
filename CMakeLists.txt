@@ -33,6 +33,8 @@ set(DARPAN_SOURCES
     RemoteSession/SessionCoordinator.h
     RemoteSession/ControlProtocol.cpp
     RemoteSession/ControlProtocol.h
+    RemoteSession/ClipboardSyncManager.cpp
+    RemoteSession/ClipboardSyncManager.h
     RemoteSession/FileTransferManager.cpp
     RemoteSession/FileTransferManager.h
     Platform/Windows/ScreenCapturer.cpp

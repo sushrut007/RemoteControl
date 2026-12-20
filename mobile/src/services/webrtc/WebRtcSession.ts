@@ -1,5 +1,6 @@
 import { PreviewProtocol, PreviewFrame } from '../protocol/PreviewProtocol';
 import { FileTransferManager } from '../fileTransfer/FileTransferManager';
+import { ClipboardSyncManager } from '../clipboard/ClipboardSyncManager';
 
 export interface WebRtcCallbacks {
   onConnected: () => void;
@@ -15,6 +16,7 @@ export interface WebRtcCallbacks {
 export class WebRtcSession {
   private callbacks: WebRtcCallbacks;
   private fileManager: FileTransferManager;
+  private clipboardManager: ClipboardSyncManager | null = null;
   private previewChannel: any = null;
   private controlChannel: any = null;
   private filesChannel: any = null;
@@ -27,9 +29,14 @@ export class WebRtcSession {
   private turnPass: string = '';
   private isConnected: boolean = false;
 
-  constructor(callbacks: WebRtcCallbacks, fileManager?: FileTransferManager) {
+  constructor(
+    callbacks: WebRtcCallbacks,
+    fileManager?: FileTransferManager,
+    clipboardManager?: ClipboardSyncManager
+  ) {
     this.callbacks = callbacks;
     this.fileManager = fileManager || new FileTransferManager();
+    this.clipboardManager = clipboardManager || null;
     this.fileManager.setSendBinary(this.sendFilesBinary.bind(this));
     this.fileManager.setBackpressureProvider(() => this.getFilesBufferedAmount());
   }
@@ -148,7 +155,11 @@ export class WebRtcSession {
       } else if (label === 'darpan.control') {
         this.callbacks.onControlPayload(data);
       } else if (label === 'darpan.files') {
-        this.fileManager.handleIncomingBinary(data);
+        if (ClipboardSyncManager.isClipboardPacket(data)) {
+          this.clipboardManager?.handleIncomingBinary(data);
+        } else {
+          this.fileManager.handleIncomingBinary(data);
+        }
       }
     };
 

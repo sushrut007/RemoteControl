@@ -1,5 +1,6 @@
 import 'react-native-url-polyfill/auto';
 import React, { useEffect } from 'react';
+import { AppState } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -22,6 +23,13 @@ export default function RootLayout() {
       .catch((err) => {
         console.warn('Settings load warning:', err);
       });
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        coordinator.syncClipboardOnForeground();
+      }
+    });
+    return () => sub.remove();
   }, []);
 
   return (

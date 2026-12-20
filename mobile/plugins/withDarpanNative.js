@@ -4,22 +4,34 @@ const path = require('path');
 
 const ACCESSIBILITY_SERVICE_XML = `<?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes=""
+    android:accessibilityEventTypes="typeWindowStateChanged|typeViewFocused"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canPerformGestures="true"
-    android:canRetrieveWindowContent="false"
+    android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="100" />
+`;
+
+const FILE_PATHS_XML = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="clipboard" path="clipboard/" />
+</paths>
 `;
 
 const ACCESSIBILITY_KOTLIN_SERVICE = `package com.darpan.remote
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Path
-import android.view.accessibility.AccessibilityEvent
+import android.os.Build
+import android.os.Bundle
 import android.util.Log
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 
 class DarpanAccessibilityService : AccessibilityService() {
     companion object {
@@ -61,6 +73,211 @@ class DarpanAccessibilityService : AccessibilityService() {
         fun performHome(): Boolean {
             val svc = instance ?: return false
             return svc.performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+
+        fun performRecents(): Boolean {
+            val svc = instance ?: return false
+            return svc.performGlobalAction(GLOBAL_ACTION_RECENTS)
+        }
+
+        private fun findEditableRecursive(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            node ?: return null
+            if (node.isEditable && node.isFocused) return node
+            for (i in 0 until node.childCount) {
+                val found = findEditableRecursive(node.getChild(i))
+                if (found != null) return found
+            }
+            return null
+        }
+
+        private fun findFocusedInputNode(svc: AccessibilityService): AccessibilityNodeInfo? {
+            val root = svc.rootInActiveWindow
+            val direct = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (direct != null && direct.isEditable) return direct
+
+            try {
+                for (win in svc.windows) {
+                    val wRoot = win.root ?: continue
+                    val focused = wRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (focused != null && focused.isEditable) return focused
+                    val rec = findEditableRecursive(wRoot)
+                    if (rec != null) return rec
+                }
+            } catch (_: Throwable) {}
+
+            if (direct != null) return direct
+            return findEditableRecursive(root)
+        }
+
+        private fun readActualText(node: AccessibilityNodeInfo): String {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) {
+                return ""
+            }
+            return node.text?.toString() ?: ""
+        }
+
+        private fun setTextAndCursor(node: AccessibilityNodeInfo, newText: String, cursorPos: Int): Boolean {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+            }
+            val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (ok) {
+                val clamped = cursorPos.coerceIn(0, newText.length)
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, clamped)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, clamped)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            }
+            return ok
+        }
+
+        fun insertText(text: String): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            val current = readActualText(node)
+            val rawStart = node.textSelectionStart
+            val rawEnd = node.textSelectionEnd
+            val start = if (rawStart in 0..current.length) rawStart else current.length
+            val end = if (rawEnd in start..current.length) rawEnd else start
+            val updated = current.substring(0, start) + text + current.substring(end)
+            return setTextAndCursor(node, updated, start + text.length)
+        }
+
+        fun backspace(deleteWord: Boolean = false): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            val current = readActualText(node)
+            if (current.isEmpty()) return false
+            val rawStart = node.textSelectionStart
+            val rawEnd = node.textSelectionEnd
+            val start = if (rawStart in 0..current.length) rawStart else current.length
+            val end = if (rawEnd in start..current.length) rawEnd else start
+
+            if (end > start) {
+                val updated = current.substring(0, start) + current.substring(end)
+                return setTextAndCursor(node, updated, start)
+            }
+            if (start <= 0) return false
+            val cutFrom = if (deleteWord) {
+                var idx = start - 1
+                while (idx > 0 && current[idx].isWhitespace()) idx--
+                while (idx > 0 && !current[idx - 1].isWhitespace()) idx--
+                idx
+            } else {
+                start - 1
+            }
+            val updated = current.substring(0, cutFrom) + current.substring(start)
+            return setTextAndCursor(node, updated, cutFrom)
+        }
+
+        fun forwardDelete(): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            val current = readActualText(node)
+            if (current.isEmpty()) return false
+            val rawStart = node.textSelectionStart
+            val rawEnd = node.textSelectionEnd
+            val start = if (rawStart in 0..current.length) rawStart else current.length
+            val end = if (rawEnd in start..current.length) rawEnd else start
+
+            if (end > start) {
+                val updated = current.substring(0, start) + current.substring(end)
+                return setTextAndCursor(node, updated, start)
+            }
+            if (start >= current.length) return false
+            val updated = current.substring(0, start) + current.substring(start + 1)
+            return setTextAndCursor(node, updated, start)
+        }
+
+        fun performEnter(): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                    return true
+                }
+            }
+            if (node.isMultiLine) {
+                return insertText("\\n")
+            }
+            return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+
+        fun selectAll(): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            val current = readActualText(node)
+            val args = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, current.length)
+            }
+            return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+        }
+
+        fun copySelection(): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: svc.rootInActiveWindow ?: return false
+            return node.performAction(AccessibilityNodeInfo.ACTION_COPY)
+        }
+
+        fun cutSelection(): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            return node.performAction(AccessibilityNodeInfo.ACTION_CUT)
+        }
+
+        fun pasteClipboard(context: Context): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc)
+            if (node != null && node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                return true
+            }
+            return try {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                val clip = cm?.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    val txt = clip.getItemAt(0).coerceToText(context)?.toString()
+                    if (!txt.isNullOrEmpty()) {
+                        return insertText(txt)
+                    }
+                }
+                false
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun moveCursor(delta: Int, extendSelection: Boolean): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            val current = readActualText(node)
+            val rawStart = node.textSelectionStart
+            val rawEnd = node.textSelectionEnd
+            val start = if (rawStart in 0..current.length) rawStart else current.length
+            val end = if (rawEnd in start..current.length) rawEnd else start
+            val nextEnd = (end + delta).coerceIn(0, current.length)
+            val nextStart = if (extendSelection) start else nextEnd
+            val args = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, minOf(nextStart, nextEnd))
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, maxOf(nextStart, nextEnd))
+            }
+            return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+        }
+
+        fun moveHomeEnd(toEnd: Boolean, extendSelection: Boolean): Boolean {
+            val svc = instance ?: return false
+            val node = findFocusedInputNode(svc) ?: return false
+            val current = readActualText(node)
+            val rawStart = node.textSelectionStart
+            val start = if (rawStart in 0..current.length) rawStart else current.length
+            val target = if (toEnd) current.length else 0
+            val nextStart = if (extendSelection) start else target
+            val args = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, minOf(nextStart, target))
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, maxOf(nextStart, target))
+            }
+            return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
         }
     }
 
@@ -349,6 +566,14 @@ class DarpanWebRtcBridge(
     private var pointerDownY = 0f
     private var pointerDownTimeMs = 0L
     private var maxMoveDistPx = 0f
+
+    // Keyboard modifier tracking for Windows VK -> Android Accessibility input
+    private var shiftDown = false
+    private var ctrlDown = false
+    private var altDown = false
+    private var metaDown = false
+    private var metaUsedWithOtherKey = false
+    private var capsLockOn = false
 
     private val pendingLocalCandidates = mutableListOf<IceCandidate>()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
@@ -967,16 +1192,135 @@ class DarpanWebRtcBridge(
                         }
                     }
                 }
+                0x20.toByte() -> {
+                    if (bytes.size >= 4) {
+                        val vk = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
+                        handleWindowsKey(down = true, vk = vk)
+                    }
+                }
                 0x21.toByte() -> {
                     if (bytes.size >= 4) {
                         val vk = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
-                        when (vk) {
-                            0x1B, 0xA6 -> DarpanAccessibilityService.performBack()
-                            0x5B, 0x5C, 0x24 -> DarpanAccessibilityService.performHome()
+                        handleWindowsKey(down = false, vk = vk)
+                    }
+                }
+                0x22.toByte() -> {
+                    if (bytes.size >= 4) {
+                        val len = (bytes[2].toInt() and 0xff) or ((bytes[3].toInt() and 0xff) shl 8)
+                        if (len > 0 && bytes.size >= 4 + len) {
+                            val text = String(bytes, 4, len, Charsets.UTF_8)
+                            DarpanAccessibilityService.insertText(text)
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun handleWindowsKey(down: Boolean, vk: Int) {
+        when (vk) {
+            0x10, 0xA0, 0xA1 -> { shiftDown = down; return }
+            0x11, 0xA2, 0xA3 -> { ctrlDown = down; return }
+            0x12, 0xA4, 0xA5 -> { altDown = down; return }
+            0x5B, 0x5C -> {
+                if (down) {
+                    metaDown = true
+                    metaUsedWithOtherKey = false
+                } else {
+                    if (metaDown && !metaUsedWithOtherKey) {
+                        DarpanAccessibilityService.performHome()
+                    }
+                    metaDown = false
+                }
+                return
+            }
+            0x14 -> {
+                if (down) capsLockOn = !capsLockOn
+                return
+            }
+        }
+
+        if (metaDown && down) {
+            metaUsedWithOtherKey = true
+        }
+
+        if (!down) return
+
+        // Global shortcuts & navigation
+        if (altDown && vk == 0x09) {
+            DarpanAccessibilityService.performRecents()
+            return
+        }
+        if ((altDown && vk == 0x25) || vk == 0x1B || vk == 0xA6) {
+            DarpanAccessibilityService.performBack()
+            return
+        }
+        if (metaDown && vk == 0x44) {
+            DarpanAccessibilityService.performHome()
+            return
+        }
+
+        if (ctrlDown) {
+            when (vk) {
+                0x41 -> { DarpanAccessibilityService.selectAll(); return } // Ctrl+A
+                0x43 -> { DarpanAccessibilityService.copySelection(); return } // Ctrl+C
+                0x58 -> { DarpanAccessibilityService.cutSelection(); return } // Ctrl+X
+                0x56 -> { DarpanAccessibilityService.pasteClipboard(context); return } // Ctrl+V
+                0x08 -> { DarpanAccessibilityService.backspace(deleteWord = true); return } // Ctrl+Backspace
+            }
+            return
+        }
+
+        when (vk) {
+            0x08 -> DarpanAccessibilityService.backspace(deleteWord = false)
+            0x2E -> DarpanAccessibilityService.forwardDelete()
+            0x0D -> DarpanAccessibilityService.performEnter()
+            0x09 -> DarpanAccessibilityService.insertText("    ")
+            0x20 -> DarpanAccessibilityService.insertText(" ")
+            0x25 -> DarpanAccessibilityService.moveCursor(-1, shiftDown)
+            0x27 -> DarpanAccessibilityService.moveCursor(1, shiftDown)
+            0x24 -> DarpanAccessibilityService.moveHomeEnd(toEnd = false, extendSelection = shiftDown)
+            0x23 -> DarpanAccessibilityService.moveHomeEnd(toEnd = true, extendSelection = shiftDown)
+            else -> {
+                val ch = mapVkToString(vk, shiftDown, capsLockOn)
+                if (ch != null) {
+                    DarpanAccessibilityService.insertText(ch)
+                }
+            }
+        }
+    }
+
+    private fun mapVkToString(vk: Int, shift: Boolean, caps: Boolean): String? {
+        if (vk in 0x41..0x5A) {
+            val upper = shift xor caps
+            val c = ('A'.code + (vk - 0x41)).toChar()
+            return (if (upper) c else c.lowercaseChar()).toString()
+        }
+        if (vk in 0x30..0x39) {
+            val shifted = arrayOf(")", "!", "@", "#", "$", "%", "^", "&", "*", "(")
+            return if (shift) shifted[vk - 0x30] else (vk - 0x30).toString()
+        }
+        if (vk in 0x60..0x69) {
+            return (vk - 0x60).toString()
+        }
+        return when (vk) {
+            0x6A -> "*"
+            0x6B -> "+"
+            0x6D -> "-"
+            0x6E -> "."
+            0x6F -> "/"
+            0xBA -> if (shift) ":" else ";"
+            0xBB -> if (shift) "+" else "="
+            0xBC -> if (shift) "<" else ","
+            0xBD -> if (shift) "_" else "-"
+            0xBE -> if (shift) ">" else "."
+            0xBF -> if (shift) "?" else "/"
+            0xC0 -> if (shift) "~" else "\`"
+            0xDB -> if (shift) "{" else "["
+            0xDC -> if (shift) "|" else "\\\\"
+            0xDD -> if (shift) "}" else "]"
+            0xDE -> if (shift) "\\"" else "'"
+            else -> null
         }
     }
 
@@ -1260,23 +1604,32 @@ class DarpanWebRtcBridge(
 const NATIVE_MODULE = `package com.darpan.remote
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -1288,12 +1641,24 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         private const val REQUEST_PICK_FILE = 9022
         private const val REQUEST_RESUME_PROJECTION = 9023
         private const val MAX_PICK_BYTES = 50 * 1024 * 1024
+        private const val MAX_CLIPBOARD_IMAGE_BYTES = 6 * 1024 * 1024
     }
 
     private var bridge: DarpanWebRtcBridge? = null
     private var pendingHostPromise: Promise? = null
     private var pendingResumePromise: Promise? = null
     private var pendingPickPromise: Promise? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var clipboardListenerRegistered = false
+    @Volatile
+    private var lastAppliedClipSha: String = ""
+    @Volatile
+    private var lastEmittedClipSha: String = ""
+
+    private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        emitClipboardIfChanged()
+    }
 
     private val activityListener = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1756,6 +2121,158 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
         bridge?.stop()
         DarpanScreenCaptureService.stop(reactContext)
     }
+
+    @ReactMethod
+    fun startClipboardListener() {
+        mainHandler.post {
+            if (clipboardListenerRegistered) return@post
+            try {
+                val cm = reactContext.getSystemService(ClipboardManager::class.java)
+                cm?.addPrimaryClipChangedListener(clipChangedListener)
+                clipboardListenerRegistered = true
+            } catch (e: Throwable) {
+                Log.w(TAG, "startClipboardListener failed", e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun stopClipboardListener() {
+        mainHandler.post {
+            if (!clipboardListenerRegistered) return@post
+            try {
+                val cm = reactContext.getSystemService(ClipboardManager::class.java)
+                cm?.removePrimaryClipChangedListener(clipChangedListener)
+            } catch (_: Throwable) {}
+            clipboardListenerRegistered = false
+        }
+    }
+
+    @ReactMethod
+    fun readClipboardIfChanged(promise: Promise) {
+        mainHandler.post {
+            try {
+                val payload = readCurrentClipboardPayload()
+                promise.resolve(payload)
+            } catch (e: Throwable) {
+                promise.resolve(null)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun setClipboard(kind: String, value: String, promise: Promise) {
+        Thread {
+            try {
+                val cm = reactContext.getSystemService(ClipboardManager::class.java)
+                if (cm == null) {
+                    promise.resolve(false)
+                    return@Thread
+                }
+                if (kind == "text") {
+                    val bytes = value.toByteArray(Charsets.UTF_8)
+                    val sha = sha256Hex(bytes)
+                    lastAppliedClipSha = sha
+                    lastEmittedClipSha = sha
+                    mainHandler.post {
+                        cm.setPrimaryClip(ClipData.newPlainText("Darpan", value))
+                        promise.resolve(true)
+                    }
+                } else if (kind == "image") {
+                    val bytes = Base64.decode(value, Base64.NO_WRAP)
+                    val sha = sha256Hex(bytes)
+                    lastAppliedClipSha = sha
+                    lastEmittedClipSha = sha
+
+                    val clipDir = File(reactContext.cacheDir, "clipboard")
+                    if (!clipDir.exists()) clipDir.mkdirs()
+                    val clipFile = File(clipDir, "darpan_clip.png")
+                    FileOutputStream(clipFile).use { it.write(bytes) }
+
+                    val authority = reactContext.packageName + ".darpan.fileprovider"
+                    val uri = FileProvider.getUriForFile(reactContext, authority, clipFile)
+                    mainHandler.post {
+                        cm.setPrimaryClip(ClipData.newUri(reactContext.contentResolver, "Darpan Image", uri))
+                        promise.resolve(true)
+                    }
+                } else {
+                    promise.resolve(false)
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "setClipboard error", e)
+                promise.resolve(false)
+            }
+        }.start()
+    }
+
+    private fun emitClipboardIfChanged() {
+        try {
+            val map = readCurrentClipboardPayload() ?: return
+            sendEvent("onClipboardChanged", map)
+        } catch (e: Throwable) {
+            Log.w(TAG, "emitClipboardIfChanged error", e)
+        }
+    }
+
+    private fun readCurrentClipboardPayload(): WritableMap? {
+        val cm = reactContext.getSystemService(ClipboardManager::class.java) ?: return null
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount <= 0) return null
+        val desc = clip.description
+        val item = clip.getItemAt(0)
+
+        // Check image URI first
+        val itemUri = item.uri
+        if (itemUri != null) {
+            val mime = reactContext.contentResolver.getType(itemUri) ?: ""
+            val hasImgMime = mime.startsWith("image/") || (desc != null && desc.hasMimeType("image/*"))
+            if (hasImgMime) {
+                val rawBytes = reactContext.contentResolver.openInputStream(itemUri)?.use { it.readBytes() }
+                if (rawBytes != null && rawBytes.isNotEmpty() && rawBytes.size <= MAX_CLIPBOARD_IMAGE_BYTES * 2) {
+                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                    if (bmp != null) {
+                        var work = bmp
+                        var pngBytes = ByteArray(0)
+                        for (attempt in 0..3) {
+                            val baos = ByteArrayOutputStream()
+                            work.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                            pngBytes = baos.toByteArray()
+                            if (pngBytes.size <= MAX_CLIPBOARD_IMAGE_BYTES || work.width <= 320) break
+                            val scaled = Bitmap.createScaledBitmap(work, work.width * 3 / 4, work.height * 3 / 4, true)
+                            if (scaled !== work) {
+                                work.recycle()
+                                work = scaled
+                            }
+                        }
+                        work.recycle()
+                        val sha = sha256Hex(pngBytes)
+                        if (sha == lastAppliedClipSha || sha == lastEmittedClipSha) return null
+                        lastEmittedClipSha = sha
+                        return Arguments.createMap().apply {
+                            putString("kind", "image")
+                            putString("base64", Base64.encodeToString(pngBytes, Base64.NO_WRAP))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback to plain text
+        val text = item.coerceToText(reactContext)?.toString() ?: return null
+        if (text.isEmpty()) return null
+        val sha = sha256Hex(text.toByteArray(Charsets.UTF_8))
+        if (sha == lastAppliedClipSha || sha == lastEmittedClipSha) return null
+        lastEmittedClipSha = sha
+        return Arguments.createMap().apply {
+            putString("kind", "text")
+            putString("text", text)
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 }
 `;
 
@@ -1845,6 +2362,22 @@ function withDarpanNative(config) {
             });
         }
 
+        // FileProvider for sharing clipboard images cleanly across Android apps
+        app.provider = app.provider || [];
+        if (!app.provider.some((p) => p.$ && p.$['android:authorities'] === '${applicationId}.darpan.fileprovider')) {
+            app.provider.push({
+                $: {
+                    'android:name': 'androidx.core.content.FileProvider',
+                    'android:authorities': '${applicationId}.darpan.fileprovider',
+                    'android:exported': 'false',
+                    'android:grantUriPermissions': 'true',
+                },
+                'meta-data': [
+                    { $: { 'android:name': 'android.support.FILE_PROVIDER_PATHS', 'android:resource': '@xml/darpan_file_paths' } },
+                ],
+            });
+        }
+
         return config;
     });
 
@@ -1881,6 +2414,7 @@ dependencies {
                 fs.mkdirSync(resXmlDir, { recursive: true });
             }
             fs.writeFileSync(path.join(resXmlDir, 'accessibility_service_config.xml'), ACCESSIBILITY_SERVICE_XML, 'utf8');
+            fs.writeFileSync(path.join(resXmlDir, 'darpan_file_paths.xml'), FILE_PATHS_XML, 'utf8');
 
             const kotlinDir = path.join(config.modRequest.platformProjectRoot, 'app', 'src', 'main', 'java', 'com', 'darpan', 'remote');
             if (!fs.existsSync(kotlinDir)) {

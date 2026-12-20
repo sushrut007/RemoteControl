@@ -7,6 +7,7 @@ import {
   ScrollView,
   Alert,
   Linking,
+  Switch,
 } from 'react-native';
 import { colors, spacing, typography, borderRadius } from '../../src/theme';
 import { Card, PrimaryButton, AppHeader } from '../../src/components';
@@ -101,6 +102,26 @@ export default function SettingsTab() {
               placeholder="stun:stun.l.google.com:19302"
               placeholderTextColor={colors.textMuted}
               autoCapitalize="none"
+            />
+          </View>
+        </Card>
+
+        <Card style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchText}>
+              <Text style={styles.accessTitle}>Clipboard Sync</Text>
+              <Text style={styles.accessDesc}>
+                Automatically sync copied text and images between connected devices without affecting file transfer history.
+              </Text>
+            </View>
+            <Switch
+              value={settings.clipboardSyncEnabled}
+              onValueChange={(val) => {
+                settings.setClipboardSyncEnabled(val);
+                coordinator.getClipboardManager().setEnabled(val);
+              }}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor={colors.text}
             />
           </View>
         </Card>
@@ -235,6 +256,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.sm,
     marginTop: spacing.xs,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+  },
+  switchText: {
+    flex: 1,
+    gap: 4,
   },
   actionRow: {
     flexDirection: 'row',

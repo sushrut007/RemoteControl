@@ -18,6 +18,7 @@ export interface SettingsState {
   turnPass: string;
   recentRooms: RecentRoom[];
   isAccessibilityGranted: boolean;
+  clipboardSyncEnabled: boolean;
 
   setDeviceName: (name: string) => void;
   setSignalingUrl: (url: string) => void;
@@ -26,6 +27,7 @@ export interface SettingsState {
   addRecentRoom: (roomId: string, pin?: string, role?: 'host' | 'controller', pinRequired?: boolean) => void;
   removeRecentRoom: (roomId: string) => void;
   setAccessibilityGranted: (granted: boolean) => void;
+  setClipboardSyncEnabled: (enabled: boolean) => void;
   loadSettings: () => Promise<void>;
   resetDefaults: () => Promise<void>;
   saveCurrentState: () => Promise<void>;
@@ -49,6 +51,7 @@ const DEFAULT_SETTINGS = {
   turnPass: DEFAULT_TURN_PASSWORD,
   recentRooms: [] as RecentRoom[],
   isAccessibilityGranted: false,
+  clipboardSyncEnabled: true,
 };
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
@@ -102,6 +105,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ isAccessibilityGranted });
   },
 
+  setClipboardSyncEnabled: (clipboardSyncEnabled) => {
+    set({ clipboardSyncEnabled });
+    get().saveCurrentState();
+  },
+
   loadSettings: async () => {
     try {
       const data = await AsyncStorage.getItem(STORAGE_KEY);
@@ -146,6 +154,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         turnUser: s.turnUser,
         turnPass: s.turnPass,
         recentRooms: s.recentRooms || [],
+        clipboardSyncEnabled: s.clipboardSyncEnabled,
       };
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
     } catch (e) {

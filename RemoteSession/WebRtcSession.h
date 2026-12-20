@@ -18,6 +18,7 @@ enum class PeerConnectionUiState {
     Disconnected,
 };
 
+class ClipboardSyncManager;
 class FileTransferManager;
 
 class WebRtcSession : public QObject
@@ -47,6 +48,7 @@ public:
     void sendControlPayload(const QByteArray &payload);
 
     FileTransferManager *fileTransfer() const;
+    ClipboardSyncManager *clipboardSync() const;
 
     PeerConnectionUiState uiState() const { return m_uiState; }
     bool isActive() const { return m_active; }

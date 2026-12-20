@@ -31,6 +31,12 @@ export interface SavedFileResult {
   displayPath: string;
 }
 
+export interface ClipboardChangedEvent {
+  kind: 'text' | 'image';
+  text?: string;
+  base64?: string;
+}
+
 export interface DarpanNativeListeners {
   onLocalOffer?: (sdp: string, targetDeviceId: string) => void;
   onLocalAnswer?: (sdp: string, targetDeviceId: string) => void;
@@ -40,6 +46,7 @@ export interface DarpanNativeListeners {
   onWebRtcDisconnected?: () => void;
   onControlPayload?: (payloadBase64: string) => void;
   onFileBinary?: (base64Chunk: string) => void;
+  onClipboardChanged?: (event: ClipboardChangedEvent) => void;
   onCaptureStopped?: (needsReauth: boolean) => void;
   onCaptureResumed?: () => void;
   onError?: (message: string) => void;
@@ -88,6 +95,11 @@ class DarpanNativeBridge {
       }),
       DeviceEventEmitter.addListener('onFileBinary', (data) => {
         this.listeners.onFileBinary?.(data?.base64);
+      }),
+      DeviceEventEmitter.addListener('onClipboardChanged', (data) => {
+        if (data?.kind) {
+          this.listeners.onClipboardChanged?.(data);
+        }
       }),
       DeviceEventEmitter.addListener('onCaptureStopped', (data) => {
         this.listeners.onCaptureStopped?.(Boolean(data?.needsReauth));
@@ -283,6 +295,36 @@ class DarpanNativeBridge {
   stopSession() {
     if (this.isAvailable) {
       DarpanModule.stopSession();
+    }
+  }
+
+  startClipboardListener() {
+    if (this.isAvailable && typeof DarpanModule.startClipboardListener === 'function') {
+      DarpanModule.startClipboardListener();
+    }
+  }
+
+  stopClipboardListener() {
+    if (this.isAvailable && typeof DarpanModule.stopClipboardListener === 'function') {
+      DarpanModule.stopClipboardListener();
+    }
+  }
+
+  async readClipboardIfChanged(): Promise<ClipboardChangedEvent | null> {
+    if (!this.isAvailable || typeof DarpanModule.readClipboardIfChanged !== 'function') return null;
+    try {
+      return await DarpanModule.readClipboardIfChanged();
+    } catch {
+      return null;
+    }
+  }
+
+  async setClipboard(kind: 'text' | 'image', value: string): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.setClipboard !== 'function') return false;
+    try {
+      return await DarpanModule.setClipboard(kind, value);
+    } catch {
+      return false;
     }
   }
 

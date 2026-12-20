@@ -1,5 +1,6 @@
 #include "WebRtcSession.h"
 
+#include "ClipboardSyncManager.h"
 #include "FileTransferManager.h"
 #include "ControlProtocol.h"
 #include "Platform/Windows/InputInjector.h"
@@ -58,6 +59,7 @@ struct WebRtcSession::Impl
     platform::MfH264Codec codec;
     platform::InputInjector injector;
     FileTransferManager *files = nullptr;
+    ClipboardSyncManager *clipboard = nullptr;
     uint32_t rtpTimestamp = 0;
     QImage pendingPreviewFrame;
     QSize pendingPreviewStreamSize;
@@ -69,8 +71,12 @@ WebRtcSession::WebRtcSession(QObject *parent)
     , m_impl(new Impl)
 {
     m_impl->files = new FileTransferManager(this);
+    m_impl->clipboard = new ClipboardSyncManager(this);
     rtc::InitLogger(rtc::LogLevel::Warning);
     m_impl->files->setSendBinary([this](const QByteArray &bytes) {
+        sendBinaryChannel(m_impl->filesChannel, bytes);
+    });
+    m_impl->clipboard->setSendBinary([this](const QByteArray &bytes) {
         sendBinaryChannel(m_impl->filesChannel, bytes);
     });
 }
@@ -85,6 +91,11 @@ WebRtcSession::~WebRtcSession()
 FileTransferManager *WebRtcSession::fileTransfer() const
 {
     return m_impl->files;
+}
+
+ClipboardSyncManager *WebRtcSession::clipboardSync() const
+{
+    return m_impl->clipboard;
 }
 
 void WebRtcSession::configureIce(const QString &stunUrl, const QString &turnUrl, const QString &turnUser,
@@ -222,14 +233,37 @@ void WebRtcSession::setupPeerConnection(SessionRole role)
             });
         } else if (label == "darpan.files") {
             m_impl->filesChannel = dc;
+            dc->onOpen([this]() {
+                QMetaObject::invokeMethod(
+                    m_impl->clipboard, [cb = m_impl->clipboard]() { cb->setChannelReady(true); },
+                    Qt::QueuedConnection);
+            });
+            dc->onClosed([this]() {
+                QMetaObject::invokeMethod(
+                    m_impl->clipboard, [cb = m_impl->clipboard]() { cb->setChannelReady(false); },
+                    Qt::QueuedConnection);
+            });
+            if (dc->isOpen()) {
+                QMetaObject::invokeMethod(
+                    m_impl->clipboard, [cb = m_impl->clipboard]() { cb->setChannelReady(true); },
+                    Qt::QueuedConnection);
+            }
             dc->onMessage([this](rtc::message_variant data) {
                 if (!std::holds_alternative<rtc::binary>(data)) {
                     return;
                 }
                 const auto &bin = std::get<rtc::binary>(data);
                 QByteArray bytes(reinterpret_cast<const char *>(bin.data()), int(bin.size()));
-                QMetaObject::invokeMethod(m_impl->files, [files = m_impl->files, bytes]() { files->handleBinary(bytes); },
-                                          Qt::QueuedConnection);
+                if (bytes.size() >= 2 && uint8_t(bytes[0]) == 0x01 && uint8_t(bytes[1]) >= 0x40
+                    && uint8_t(bytes[1]) <= 0x42) {
+                    QMetaObject::invokeMethod(
+                        m_impl->clipboard, [cb = m_impl->clipboard, bytes]() { cb->handleBinary(bytes); },
+                        Qt::QueuedConnection);
+                } else {
+                    QMetaObject::invokeMethod(
+                        m_impl->files, [files = m_impl->files, bytes]() { files->handleBinary(bytes); },
+                        Qt::QueuedConnection);
+                }
             });
         }
     };
@@ -276,6 +310,9 @@ void WebRtcSession::stop()
     m_active = false;
     m_hostControlEnabled = false;
     m_impl->injector.setEnabled(false);
+    if (m_impl->clipboard) {
+        m_impl->clipboard->setChannelReady(false);
+    }
     if (m_impl->pc) {
         m_impl->pc->close();
         m_impl->pc.reset();

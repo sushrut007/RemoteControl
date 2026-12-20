@@ -89,10 +89,12 @@ signals:
     void mouseButtonNormalized(uint8_t button, bool down, uint16_t nx, uint16_t ny);
     void wheelNormalized(int16_t delta, uint16_t nx, uint16_t ny);
     void keyEvent(uint16_t vk, bool down, bool extended);
+    void textInput(const QString &text);
     void fullscreenChanged(bool active);
     void detachedChanged(bool detached);
 
 protected:
+    bool focusNextPrevChild(bool next) override;
     void resizeEvent(QResizeEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;

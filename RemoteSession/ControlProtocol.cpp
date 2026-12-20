@@ -60,6 +60,16 @@ QByteArray packKey(bool down, uint16_t vk, bool extended)
     return out;
 }
 
+QByteArray packKeyText(const QString &text)
+{
+    const QByteArray utf8 = text.toUtf8();
+    const uint16_t len = uint16_t(qMin(65535, int(utf8.size())));
+    QByteArray out = header(kKeyText);
+    appendU16(out, len);
+    out.append(utf8.constData(), len);
+    return out;
+}
+
 bool parseControlMessage(const QByteArray &payload, uint8_t *typeOut, QByteArray *bodyOut)
 {
     if (payload.size() < 2 || uint8_t(payload[0]) != kVersion) {

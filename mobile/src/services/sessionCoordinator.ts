@@ -1,6 +1,7 @@
 import { SignalingClient } from './signaling/SignalingClient';
 import { WebRtcSession } from './webrtc/WebRtcSession';
 import { FileTransferManager } from './fileTransfer/FileTransferManager';
+import { ClipboardSyncManager } from './clipboard/ClipboardSyncManager';
 import { useSessionStore } from '../store/sessionStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { ControlProtocol } from './protocol/ControlProtocol';
@@ -12,6 +13,7 @@ export class SessionCoordinator {
   private signaling: SignalingClient;
   private rtc: WebRtcSession;
   private files: FileTransferManager;
+  private clipboard: ClipboardSyncManager;
   private offeredPeerId: string | null = null;
   private pendingRoomPin: string | undefined = undefined;
   private lastJoinAttemptRoomId: string = '';
@@ -19,6 +21,18 @@ export class SessionCoordinator {
 
   constructor(signalingOverride?: SignalingClient, rtcOverride?: WebRtcSession) {
     this.files = new FileTransferManager();
+    this.clipboard = new ClipboardSyncManager(null, {
+      onApplyText: async (text) => {
+        if (DarpanNative.isAvailable) {
+          await DarpanNative.setClipboard('text', text);
+        }
+      },
+      onApplyImageBase64: async (base64Png) => {
+        if (DarpanNative.isAvailable) {
+          await DarpanNative.setClipboard('image', base64Png);
+        }
+      },
+    });
     this.rtc =
       rtcOverride ||
       new WebRtcSession(
@@ -59,22 +73,27 @@ export class SessionCoordinator {
             useSessionStore.getState().setLastError(err);
           },
         },
-        this.files
+        this.files,
+        this.clipboard
       );
 
-    this.files.setSendBinary(async (bytes: Uint8Array) => {
+    const sendFilesBinary = async (bytes: Uint8Array) => {
       if (DarpanNative.isAvailable) {
         return await DarpanNative.sendFileBase64(uint8ArrayToBase64(bytes));
       }
       return this.rtc.sendFilesBinary(bytes);
-    });
-
-    this.files.setBackpressureProvider(async () => {
+    };
+    const getFilesBuffered = async () => {
       if (DarpanNative.isAvailable) {
         return await DarpanNative.getFilesBufferedAmount();
       }
       return this.rtc.getFilesBufferedAmount();
-    });
+    };
+
+    this.files.setSendBinary(sendFilesBinary);
+    this.files.setBackpressureProvider(getFilesBuffered);
+    this.clipboard.setSendBinary(sendFilesBinary);
+    this.clipboard.setBackpressureProvider(getFilesBuffered);
 
     if (DarpanNative.isAvailable) {
       DarpanNative.setListeners({
@@ -108,9 +127,12 @@ export class SessionCoordinator {
         },
         onWebRtcConnected: () => {
           useSessionStore.getState().setRtcConnected(true);
+          this.clipboard.setEnabled(useSettingsStore.getState().clipboardSyncEnabled);
+          DarpanNative.startClipboardListener();
         },
         onWebRtcDisconnected: () => {
           useSessionStore.getState().setRtcConnected(false);
+          DarpanNative.stopClipboardListener();
         },
         onControlPayload: (payloadBase64) => {
           try {
@@ -119,14 +141,29 @@ export class SessionCoordinator {
             if (unpacked && unpacked.nx !== undefined && unpacked.ny !== undefined) {
               useSessionStore.getState().addTouchIndicator(unpacked.nx, unpacked.ny);
             }
-          } catch (_) {}
+          } catch (_) { }
         },
         onFileBinary: (base64Chunk) => {
           try {
             const bytes = base64ToUint8Array(base64Chunk);
-            this.files.handleIncomingBinary(bytes);
+            if (ClipboardSyncManager.isClipboardPacket(bytes)) {
+              this.clipboard.setEnabled(useSettingsStore.getState().clipboardSyncEnabled);
+              this.clipboard.handleIncomingBinary(bytes);
+            } else {
+              this.files.handleIncomingBinary(bytes);
+            }
           } catch (e) {
             console.warn('onFileBinary processing error:', e);
+          }
+        },
+        onClipboardChanged: (ev) => {
+          if (!useSettingsStore.getState().clipboardSyncEnabled) return;
+          if (!useSessionStore.getState().rtcConnected) return;
+          this.clipboard.setEnabled(true);
+          if (ev.kind === 'text' && ev.text) {
+            this.clipboard.pushText(ev.text);
+          } else if (ev.kind === 'image' && ev.base64) {
+            this.clipboard.pushImageBase64(ev.base64);
           }
         },
         onCaptureStopped: (needsReauth) => {
@@ -363,6 +400,24 @@ export class SessionCoordinator {
     return this.files;
   }
 
+  getClipboardManager(): ClipboardSyncManager {
+    return this.clipboard;
+  }
+
+  async syncClipboardOnForeground() {
+    if (!useSettingsStore.getState().clipboardSyncEnabled) return;
+    if (!useSessionStore.getState().rtcConnected) return;
+    if (!DarpanNative.isAvailable) return;
+    const ev = await DarpanNative.readClipboardIfChanged();
+    if (!ev) return;
+    this.clipboard.setEnabled(true);
+    if (ev.kind === 'text' && ev.text) {
+      await this.clipboard.pushText(ev.text);
+    } else if (ev.kind === 'image' && ev.base64) {
+      await this.clipboard.pushImageBase64(ev.base64);
+    }
+  }
+
   connectSignaling() {
     const { signalingUrl, deviceName } = useSettingsStore.getState();
     this.applyIceConfiguration();
@@ -403,6 +458,7 @@ export class SessionCoordinator {
 
   leaveRoom() {
     this.offeredPeerId = null;
+    DarpanNative.stopClipboardListener();
     this.signaling.leaveRoom();
     DarpanNative.stopSession();
     this.rtc.cleanup();

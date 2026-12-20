@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QString>
 #include <cstdint>
 
 namespace darpan::protocol {
@@ -12,6 +13,7 @@ constexpr uint8_t kMouseButton = 0x11;
 constexpr uint8_t kMouseWheel = 0x12;
 constexpr uint8_t kKeyDown = 0x20;
 constexpr uint8_t kKeyUp = 0x21;
+constexpr uint8_t kKeyText = 0x22;
 
 constexpr uint8_t kFileOffer = 0x30;
 constexpr uint8_t kFileAccept = 0x31;
@@ -24,6 +26,7 @@ QByteArray packMouseMove(uint16_t nx, uint16_t ny);
 QByteArray packMouseButton(uint8_t button, bool down, uint16_t nx, uint16_t ny);
 QByteArray packMouseWheel(int16_t delta, uint16_t nx, uint16_t ny);
 QByteArray packKey(bool down, uint16_t vk, bool extended);
+QByteArray packKeyText(const QString &text);
 
 bool parseControlMessage(const QByteArray &payload, uint8_t *typeOut, QByteArray *bodyOut);
 
