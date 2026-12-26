@@ -193,6 +193,9 @@ void WebRtcSession::setupPeerConnection(SessionRole role)
             dc->onOpen([this]() {
                 QMetaObject::invokeMethod(this, [this]() { onPreviewChannelReady(); }, Qt::QueuedConnection);
             });
+            dc->onClosed([this]() {
+                QMetaObject::invokeMethod(this, [this]() { emit previewChannelClosed(); }, Qt::QueuedConnection);
+            });
             if (dc->isOpen()) {
                 QMetaObject::invokeMethod(this, [this]() { onPreviewChannelReady(); }, Qt::QueuedConnection);
             }
@@ -497,6 +500,11 @@ void WebRtcSession::setRemoteAudioMuted(bool muted)
 bool WebRtcSession::isRemoteAudioMuted() const
 {
     return m_impl->audioPlayer.isMuted();
+}
+
+void WebRtcSession::resetAudioBuffer()
+{
+    m_impl->audioPlayer.stop();
 }
 
 void WebRtcSession::handleControlBinary(const QByteArray &payload)

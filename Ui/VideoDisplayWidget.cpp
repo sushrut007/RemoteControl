@@ -383,6 +383,7 @@ VideoDisplayWidget::VideoDisplayWidget(QWidget *parent)
 {
     setFocusPolicy(Qt::StrongFocus);
     m_label->setAlignment(Qt::AlignCenter);
+    m_label->setWordWrap(true);
     m_label->setMinimumSize(180, 180);
     m_label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_label->setScaledContents(false);
@@ -514,7 +515,7 @@ void VideoDisplayWidget::showPlaceholder()
     if (m_previewMode == PreviewMode::HostLocal) {
         m_label->setText(tr("Your screen preview will appear here"));
     } else if (m_previewMode == PreviewMode::SharingPaused) {
-        m_label->setText(tr("Host paused screen sharing"));
+        m_label->setText(tr("Screen sharing paused or mobile device locked\nWaiting for host to unlock or resume…"));
     } else if (m_previewMode == PreviewMode::HostSharingPaused) {
         m_label->setText(tr("Screen sharing paused — press Start screen sharing to resume"));
     } else if (m_previewMode == PreviewMode::HostDeparted) {

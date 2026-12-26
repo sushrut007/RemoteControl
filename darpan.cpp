@@ -232,6 +232,13 @@ void DarpanMainWindow::setSessionSharingIndicator(bool active, const QString &me
     m_privacyBanner->setText(message);
 }
 
+void DarpanMainWindow::setRoomConnectionText(const QString &text)
+{
+    if (m_roomConnectionLabel) {
+        m_roomConnectionLabel->setText(tr("Connection: %1").arg(text));
+    }
+}
+
 void DarpanMainWindow::updateRemoteAudioUi(bool pcMuted, bool hostAudioKnown, bool hostStreamEnabled,
                                            uint8_t hostSpeakerMode, bool hostPermGranted,
                                            bool hostSilenceWhileMuted)
@@ -385,6 +392,7 @@ void DarpanMainWindow::setStatusText(const QString &text)
 void DarpanMainWindow::showRoomPage(const QString &roomId, bool isHost)
 {
     m_roomCodeLabel->setText(roomId);
+    setRoomConnectionText(isHost ? tr("Waiting for controller") : tr("Connecting…"));
     if (m_navRail) {
         m_navRail->setVisible(false);
     }
@@ -403,6 +411,7 @@ void DarpanMainWindow::showHomePages()
 {
     m_videoWidget->exitDetachedIfActive();
     m_videoWidget->exitFullscreenIfActive();
+    setRoomConnectionText(tr("idle"));
     m_stack->setCurrentIndex(0);
     m_videoWidget->setPreviewMode(VideoDisplayWidget::PreviewMode::RemotePeer);
     m_videoWidget->clearFrame();

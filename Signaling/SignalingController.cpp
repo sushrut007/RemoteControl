@@ -88,7 +88,18 @@ void SignalingController::handleRawMessage(const QString &json)
 
     if (type == QStringLiteral("member_left")) {
         const QString id = obj.value(QStringLiteral("device_id")).toString();
-        const bool wasHost = !m_hostDeviceId.isEmpty() && id == m_hostDeviceId;
+        bool wasHost = !m_hostDeviceId.isEmpty() && id == m_hostDeviceId;
+        if (!wasHost) {
+            for (const RoomMemberInfo &m : m_members) {
+                if (m.deviceId == id && m.role == QStringLiteral("host")) {
+                    wasHost = true;
+                    break;
+                }
+            }
+        }
+        if (wasHost) {
+            m_hostDeviceId.clear();
+        }
         m_members.erase(
             std::remove_if(m_members.begin(), m_members.end(),
                            [&id](const RoomMemberInfo &m) { return m.deviceId == id; }),

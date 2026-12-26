@@ -5,6 +5,7 @@
 #include <cstdint>
 
 class DarpanMainWindow;
+class QTimer;
 
 namespace darpan::signaling {
 class QtSignalingClient;
@@ -82,6 +83,11 @@ private:
     uint8_t m_hostSpeakerMode = 0;
     bool m_hostAudioPermGranted = true;
     bool m_hostAudioSilenceWhileMuted = false;
+    QTimer *m_frameWatchdogTimer = nullptr;
+    qint64 m_lastRemoteFrameMs = 0;
+    bool m_hasReceivedRemoteFrame = false;
+    bool m_remoteStreamStalled = false;
+    bool m_explicitSharePaused = false;
     QString m_lastKnownLocalRole;
     QString m_lastJoinAttemptRoomId;
 };

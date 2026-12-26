@@ -11,6 +11,7 @@
 #include "Ui/FileTransferPanel.h"
 #include "darpan.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -26,7 +27,30 @@ SessionCoordinator::SessionCoordinator(DarpanMainWindow *window, QObject *parent
     , m_controller(new signaling::SignalingController(this))
     , m_rtc(new webrtc::WebRtcSession(this))
     , m_capturer(new platform::ScreenCapturer(this))
+    , m_frameWatchdogTimer(new QTimer(this))
 {
+    m_frameWatchdogTimer->setInterval(500);
+    connect(m_frameWatchdogTimer, &QTimer::timeout, this, [this]() {
+        if (m_controller->localRole() == QStringLiteral("host") || !m_peerConnected) {
+            return;
+        }
+        if (!m_hasReceivedRemoteFrame || m_explicitSharePaused || m_remoteStreamStalled) {
+            return;
+        }
+        const qint64 elapsedMs = QDateTime::currentMSecsSinceEpoch() - m_lastRemoteFrameMs;
+        if (elapsedMs >= 2800) {
+            m_remoteStreamStalled = true;
+            m_rtc->resetAudioBuffer();
+            m_window->videoWidget()->setPreviewMode(VideoDisplayWidget::PreviewMode::SharingPaused);
+            m_window->videoWidget()->clearFrame();
+            m_window->videoWidget()->showPlaceholder();
+            m_window->setRoomConnectionText(tr("Paused / Host locked"));
+            m_window->setSessionSharingIndicator(
+                true, tr("Host paused screen sharing or locked device — waiting to resume"));
+            updateConnectionStatus(
+                tr("Host stopped sharing or locked screen — waiting to resume…"));
+        }
+    });
     wireSignaling();
     wireUi();
 }
@@ -124,13 +148,21 @@ void SessionCoordinator::wireSignaling()
                     return;
                 }
                 if (active) {
+                    m_explicitSharePaused = false;
+                    m_remoteStreamStalled = false;
+                    m_lastRemoteFrameMs = QDateTime::currentMSecsSinceEpoch();
                     m_window->videoWidget()->setPreviewMode(VideoDisplayWidget::PreviewMode::RemotePeer);
-                    m_window->setSessionSharingIndicator(false, {});
+                    m_window->setRoomConnectionText(tr("Connected · Waiting for frames"));
+                    m_window->setSessionSharingIndicator(true, tr("Host resumed screen sharing"));
                     updateConnectionStatus(tr("Host resumed screen sharing"));
                 } else {
-                    m_window->videoWidget()->clearFrame();
+                    m_explicitSharePaused = true;
+                    m_remoteStreamStalled = false;
+                    m_rtc->resetAudioBuffer();
                     m_window->videoWidget()->setPreviewMode(VideoDisplayWidget::PreviewMode::SharingPaused);
+                    m_window->videoWidget()->clearFrame();
                     m_window->videoWidget()->showPlaceholder();
+                    m_window->setRoomConnectionText(tr("Sharing paused by host"));
                     m_window->setSessionSharingIndicator(
                         true, tr("Host paused screen sharing — waiting for the host to resume"));
                     updateConnectionStatus(tr("Host paused screen sharing"));
@@ -237,30 +269,77 @@ void SessionCoordinator::wireSignaling()
             });
 
     connect(m_rtc, &webrtc::WebRtcSession::uiStateChanged, this, [this](webrtc::PeerConnectionUiState state) {
-        if (state == webrtc::PeerConnectionUiState::Connected) {
+        if (state == webrtc::PeerConnectionUiState::Negotiating) {
+            m_window->setRoomConnectionText(tr("Negotiating peer…"));
+        } else if (state == webrtc::PeerConnectionUiState::Connected) {
             m_peerConnected = true;
             m_pendingPeerReconnect = false;
+            m_lastRemoteFrameMs = QDateTime::currentMSecsSinceEpoch();
+            m_hasReceivedRemoteFrame = false;
+            m_remoteStreamStalled = false;
             updateConnectionStatus(tr("Peer connected (view-only until host grants control)"));
             if (m_controller->localRole() == QStringLiteral("host")) {
+                m_window->setRoomConnectionText(tr("Connected · Hosting"));
                 applyHostSharingActiveState();
                 maybeStartHostCapture();
             } else {
+                m_window->setRoomConnectionText(tr("Connected · Waiting for stream"));
                 m_window->setSessionSharingIndicator(true, tr("Remote session active"));
+                m_frameWatchdogTimer->start();
             }
         } else if (state == webrtc::PeerConnectionUiState::Disconnected) {
             m_peerConnected = false;
+            m_frameWatchdogTimer->stop();
+            m_hasReceivedRemoteFrame = false;
+            m_remoteStreamStalled = false;
             if (m_controller->localRole() == QStringLiteral("host")) {
                 m_capturer->stop();
+                m_window->setSessionSharingIndicator(false, {});
+            } else {
+                m_rtc->resetAudioBuffer();
+                m_window->videoWidget()->setPreviewMode(
+                    m_hostDepartedPending ? VideoDisplayWidget::PreviewMode::HostDeparted
+                                          : VideoDisplayWidget::PreviewMode::SharingPaused);
+                m_window->videoWidget()->clearFrame();
+                m_window->videoWidget()->showPlaceholder();
+                m_window->setSessionSharingIndicator(true, tr("Peer disconnected — waiting to reconnect"));
             }
-            m_window->setSessionSharingIndicator(false, {});
+            m_window->setRoomConnectionText(tr("Disconnected"));
             m_pendingPeerReconnect = true;
             m_window->setPeerReconnectVisible(true);
             updateConnectionStatus(tr("Peer disconnected — use “Reconnect video” after signaling is stable"));
         }
     });
 
-    connect(m_rtc, &webrtc::WebRtcSession::remoteFrameReady, this,
-            [this](const QImage &frame) { m_window->setRemoteVideoFrame(frame); });
+    connect(m_rtc, &webrtc::WebRtcSession::remoteFrameReady, this, [this](const QImage &frame) {
+        const bool wasInactive =
+            m_remoteStreamStalled || m_explicitSharePaused || !m_hasReceivedRemoteFrame;
+        m_lastRemoteFrameMs = QDateTime::currentMSecsSinceEpoch();
+        m_hasReceivedRemoteFrame = true;
+        if (wasInactive && m_controller->localRole() != QStringLiteral("host")) {
+            m_remoteStreamStalled = false;
+            m_explicitSharePaused = false;
+            m_window->videoWidget()->setPreviewMode(VideoDisplayWidget::PreviewMode::RemotePeer);
+            m_window->setRoomConnectionText(tr("Connected · Live stream"));
+            m_window->setSessionSharingIndicator(true, tr("Remote session active"));
+        }
+        m_window->setRemoteVideoFrame(frame);
+    });
+
+    connect(m_rtc, &webrtc::WebRtcSession::previewChannelClosed, this, [this]() {
+        if (m_controller->localRole() == QStringLiteral("host")) {
+            return;
+        }
+        m_remoteStreamStalled = true;
+        m_rtc->resetAudioBuffer();
+        m_window->videoWidget()->setPreviewMode(VideoDisplayWidget::PreviewMode::SharingPaused);
+        m_window->videoWidget()->clearFrame();
+        m_window->videoWidget()->showPlaceholder();
+        m_window->setRoomConnectionText(tr("Screen sharing stopped"));
+        m_window->setSessionSharingIndicator(
+            true, tr("Host stopped screen sharing — waiting to resume"));
+        updateConnectionStatus(tr("Host stopped screen sharing"));
+    });
 
     connect(m_rtc, &webrtc::WebRtcSession::remoteStreamResized, this, [this](const QSize &size) {
         m_window->videoWidget()->setStreamSize(size);
@@ -333,6 +412,10 @@ void SessionCoordinator::joinRoom(const QString &roomCode, const QString &pin)
 
 void SessionCoordinator::leaveRoom()
 {
+    m_frameWatchdogTimer->stop();
+    m_hasReceivedRemoteFrame = false;
+    m_remoteStreamStalled = false;
+    m_explicitSharePaused = false;
     m_rtc->stop();
     m_capturer->stop();
     m_hostScreenSharingActive = true;
@@ -618,12 +701,18 @@ void SessionCoordinator::handleHostDeparted()
         return;
     }
     m_hostDepartedPending = false;
+    m_frameWatchdogTimer->stop();
+    m_hasReceivedRemoteFrame = false;
+    m_remoteStreamStalled = false;
+    m_explicitSharePaused = false;
     if (m_controller->localRole() == QStringLiteral("host")) {
         return;
     }
+    m_rtc->resetAudioBuffer();
     m_window->videoWidget()->clearFrame();
     m_window->videoWidget()->setPreviewMode(VideoDisplayWidget::PreviewMode::HostDeparted);
     m_window->videoWidget()->showPlaceholder();
+    m_window->setRoomConnectionText(tr("Host left / stopped"));
     m_window->setSessionSharingIndicator(
         true,
         tr("Host left the room. Leave this session and rejoin the same room code to become the new host."));

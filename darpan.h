@@ -39,6 +39,7 @@ public:
     void setRoomHostUi(bool isHost);
     void setCaptureBackendText(const QString &backend);
     void setSessionSharingIndicator(bool active, const QString &message);
+    void setRoomConnectionText(const QString &text);
     void updateRemoteAudioUi(bool pcMuted, bool hostAudioKnown, bool hostStreamEnabled,
                              uint8_t hostSpeakerMode, bool hostPermGranted, bool hostSilenceWhileMuted);
 
