@@ -45,6 +45,8 @@ set(DARPAN_SOURCES
     Platform/Windows/MfH264Codec.h
     Platform/Windows/InputInjector.cpp
     Platform/Windows/InputInjector.h
+    Platform/Windows/AudioPlayer.cpp
+    Platform/Windows/AudioPlayer.h
     Ui/VideoDisplayWidget.cpp
     Ui/VideoDisplayWidget.h
     Ui/FileTransferPanel.cpp
@@ -97,7 +99,7 @@ darpan_link_libdatachannel(Darpan)
 
 if(WIN32)
     set_target_properties(Darpan PROPERTIES WIN32_EXECUTABLE TRUE)
-    target_link_libraries(Darpan PRIVATE d3d11 dxgi)
+    target_link_libraries(Darpan PRIVATE d3d11 dxgi winmm)
     find_program(DARPAN_WINDEPLOYQT windeployqt HINTS "${Qt6_DIR}/../../../bin")
     if(DARPAN_WINDEPLOYQT)
         add_custom_command(

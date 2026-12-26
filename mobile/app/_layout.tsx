@@ -26,7 +26,7 @@ export default function RootLayout() {
 
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        coordinator.syncClipboardOnForeground();
+        coordinator.handleAppForeground();
       }
     });
     return () => sub.remove();

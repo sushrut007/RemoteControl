@@ -62,6 +62,17 @@ def test_orphan_controller_blocks_extra_join(store: RoomStore) -> None:
     assert exc.value.code == ROOM_FULL
 
 
+def test_host_can_rejoin_orphan_controller_room_with_role_hint(store: RoomStore) -> None:
+    room = store.create_room("dev-a", "Alice")
+    store.join_room("dev-b", "Bob", room.room_id)
+    store.leave_room("dev-a")
+
+    joined, member = store.join_room("dev-a2", "Alice Phone", room.room_id, role_hint="host")
+    assert member.role == Role.HOST
+    assert joined.host_device_id == "dev-a2"
+    assert len(joined.members) == 2
+
+
 def test_room_full(store: RoomStore) -> None:
     room = store.create_room("dev-a", "Alice")
     store.join_room("dev-b", "Bob", room.room_id)

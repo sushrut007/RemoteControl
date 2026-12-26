@@ -7,6 +7,9 @@ import {
   LayoutChangeEvent,
   AppState,
   Linking,
+  PermissionsAndroid,
+  Platform,
+  TouchableOpacity,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { colors, spacing, typography, borderRadius } from '../src/theme';
@@ -30,6 +33,10 @@ export default function HostSessionScreen() {
   const screenShareActive = useSessionStore((s) => s.screenShareActive);
   const capturePausedBySystem = useSessionStore((s) => s.capturePausedBySystem);
   const accessibilityGranted = useSessionStore((s) => s.accessibilityGranted);
+  const hostAudioStreamEnabled = useSessionStore((s) => s.hostAudioStreamEnabled);
+  const hostSpeakerMode = useSessionStore((s) => s.hostSpeakerMode);
+  const hostAudioPermGranted = useSessionStore((s) => s.hostAudioPermissionGranted);
+  const hostAudioSilenceWhileMuted = useSessionStore((s) => s.hostAudioSilenceWhileMuted);
   const incomingRequests = useSessionStore((s) => s.incomingControlRequests);
   const setAccessibilityGranted = useSessionStore((s) => s.setAccessibilityGranted);
   const setCapturePausedBySystem = useSessionStore((s) => s.setCapturePausedBySystem);
@@ -43,9 +50,14 @@ export default function HostSessionScreen() {
       setAccessibilityGranted(granted);
 
       const captureActive = await DarpanNative.isHostCaptureActive();
-      if (!captureActive && useSessionStore.getState().role === 'host') {
+      const locked = await DarpanNative.isDeviceLocked();
+      if (!captureActive && !locked && useSessionStore.getState().role === 'host') {
         setCapturePausedBySystem(true);
         await coordinator.resumeHostCapture();
+      }
+      const audioState = await DarpanNative.getAudioState();
+      if (audioState) {
+        useSessionStore.getState().setHostAudioState(audioState);
       }
     };
     syncNativeState();
@@ -58,10 +70,26 @@ export default function HostSessionScreen() {
   }, [setAccessibilityGranted, setCapturePausedBySystem]);
 
   useEffect(() => {
-    if (capturePausedBySystem && AppState.currentState === 'active') {
-      coordinator.resumeHostCapture();
-    }
+    if (!capturePausedBySystem || AppState.currentState !== 'active') return;
+    let cancelled = false;
+    (async () => {
+      const locked = await DarpanNative.isDeviceLocked();
+      if (!cancelled && !locked) {
+        coordinator.resumeHostCapture();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [capturePausedBySystem]);
+
+  const handleRequestAudioPermission = async () => {
+    if (Platform.OS !== 'android') return;
+    try {
+      await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+      coordinator.refreshAudioPermission();
+    } catch (_) {}
+  };
 
   const handleStopHosting = () => {
     coordinator.leaveRoom();
@@ -120,6 +148,63 @@ export default function HostSessionScreen() {
             />
           </View>
         </Card>
+
+        {DarpanNative.isAvailable && (
+          <Card style={styles.statusCard}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.canvasTitle}>Media Audio & Phone Speaker</Text>
+              <StatusPill
+                status={hostAudioPermGranted && hostAudioStreamEnabled ? 'connected' : 'disconnected'}
+                label={!hostAudioPermGranted ? 'No Permission' : hostAudioStreamEnabled ? 'Streaming to PC' : 'Audio Off'}
+              />
+            </View>
+
+            {!hostAudioPermGranted ? (
+              <View style={styles.audioPermBox}>
+                <Text style={styles.accessHint}>
+                  Grant Microphone/Audio permission so Darpan can forward video & app sound to Desktop.
+                </Text>
+                <PrimaryButton
+                  title="Enable Audio Sharing"
+                  variant="primary"
+                  style={styles.btn}
+                  onPress={handleRequestAudioPermission}
+                />
+              </View>
+            ) : (
+              <>
+                <Text style={styles.touchAreaSub}>
+                  Choose phone speaker output while listening on PC (Quiet uses ~1% phone volume + boosted PC audio):
+                </Text>
+                <View style={styles.speakerRow}>
+                  {([
+                    { mode: 0 as const, label: 'Normal' },
+                    { mode: 1 as const, label: 'Quiet (1%)' },
+                    { mode: 2 as const, label: 'Muted (0%)' },
+                  ]).map((item) => {
+                    const active = hostSpeakerMode === item.mode;
+                    return (
+                      <TouchableOpacity
+                        key={item.mode}
+                        style={[styles.speakerChip, active && styles.speakerChipActive]}
+                        onPress={() => coordinator.setHostSpeakerMode(item.mode)}
+                      >
+                        <Text style={[styles.speakerChipText, active && styles.speakerChipTextActive]}>
+                          {item.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {hostAudioSilenceWhileMuted && hostSpeakerMode === 2 && (
+                  <Text style={styles.accessHint}>
+                    Android silenced internal playback capture at 0%. Tap Quiet (1%) to silence the speaker and hear full sound on PC.
+                  </Text>
+                )}
+              </>
+            )}
+          </Card>
+        )}
 
         {DarpanNative.isAvailable && capturePausedBySystem && (
           <Card variant="outlined" style={styles.accessCard}>
@@ -444,5 +529,34 @@ const styles = StyleSheet.create({
   mutedText: {
     color: colors.textMuted,
     fontSize: typography.fontSizes.sm,
+  },
+  audioPermBox: {
+    gap: spacing.sm,
+  },
+  speakerRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  speakerChip: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.backgroundInput,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speakerChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  speakerChipText: {
+    color: colors.textSecondary,
+    fontSize: typography.fontSizes.xs,
+    fontWeight: typography.fontWeights.semibold,
+  },
+  speakerChipTextActive: {
+    color: colors.primaryText,
   },
 });

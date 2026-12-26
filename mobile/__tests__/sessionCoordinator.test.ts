@@ -175,4 +175,46 @@ describe('SessionCoordinator signaling & WebRTC offer guard', () => {
     } as any);
     expect(useSettingsStore.getState().recentRooms.length).toBe(0);
   });
+
+  test('rejoining room as host records host role and initiates WebRTC offer to existing peer', async () => {
+    const initMock = jest.fn().mockResolvedValue(undefined);
+    const fakeRtc: any = {
+      initPeerConnection: initMock,
+      cleanup: jest.fn(),
+      configureIce: jest.fn(),
+      sendControlBinary: jest.fn(),
+      sendFilesBinary: jest.fn(),
+      getFilesBufferedAmount: jest.fn().mockReturnValue(0),
+      handleRemoteOffer: jest.fn(),
+      handleRemoteAnswer: jest.fn(),
+      handleRemoteIce: jest.fn(),
+    };
+    const fakeSignaling = new SignalingClient();
+    const coord = new SessionCoordinator(fakeSignaling, fakeRtc);
+
+    (fakeSignaling as any).handleMessage({
+      data: JSON.stringify({ type: 'hello_ok', device_id: 'phone-host' }),
+    } as any);
+
+    coord.joinRoom('REJOIN1', '1234', 'host');
+    (fakeSignaling as any).handleMessage({
+      data: JSON.stringify({
+        type: 'room_joined',
+        room_id: 'REJOIN1',
+        role: 'host',
+        members: [
+          { device_id: 'pc-wait', display_name: 'Windows PC', role: 'controller', control_state: 'view_only' },
+          { device_id: 'phone-host', display_name: 'Phone', role: 'host', control_state: 'control_granted' },
+        ],
+      }),
+    } as any);
+
+    // Wait a microtask for async onRoomJoined host capture check
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(useSessionStore.getState().role).toBe('host');
+    expect(useSettingsStore.getState().recentRooms[0]?.role).toBe('host');
+    expect(initMock).toHaveBeenCalledTimes(1);
+    expect(initMock).toHaveBeenCalledWith('pc-wait', true);
+  });
 });

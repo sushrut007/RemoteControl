@@ -70,6 +70,14 @@ QByteArray packKeyText(const QString &text)
     return out;
 }
 
+QByteArray packAudioControl(AudioSubCmd subCmd, uint8_t value)
+{
+    QByteArray out = header(kAudioControl);
+    out.append(char(static_cast<uint8_t>(subCmd)));
+    out.append(char(value));
+    return out;
+}
+
 bool parseControlMessage(const QByteArray &payload, uint8_t *typeOut, QByteArray *bodyOut)
 {
     if (payload.size() < 2 || uint8_t(payload[0]) != kVersion) {

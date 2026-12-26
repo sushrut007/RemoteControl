@@ -268,6 +268,25 @@ void SessionCoordinator::wireSignaling()
 
     connect(m_rtc, &webrtc::WebRtcSession::previewChannelOpen, this, [this]() { maybeStartHostCapture(); });
 
+    connect(m_rtc, &webrtc::WebRtcSession::remoteAudioStateChanged, this,
+            [this](bool streamEnabled, uint8_t speakerMode, bool permissionGranted, bool silenceWhileMuted) {
+                m_hostAudioKnown = true;
+                m_hostAudioStreamEnabled = streamEnabled;
+                m_hostSpeakerMode = speakerMode;
+                m_hostAudioPermGranted = permissionGranted;
+                m_hostAudioSilenceWhileMuted = silenceWhileMuted;
+                m_window->updateRemoteAudioUi(m_remoteAudioMuted, m_hostAudioKnown, m_hostAudioStreamEnabled,
+                                              m_hostSpeakerMode, m_hostAudioPermGranted,
+                                              m_hostAudioSilenceWhileMuted);
+                if (!permissionGranted) {
+                    updateConnectionStatus(
+                        tr("Phone audio capture disabled — grant Microphone/Audio permission on mobile"));
+                } else if (silenceWhileMuted && speakerMode == 2) {
+                    updateConnectionStatus(
+                        tr("Phone volume is 0% (Android silences capture at 0%) — click Phone: Muted to switch back or Quiet (1%)"));
+                }
+            });
+
     connect(m_capturer, &platform::ScreenCapturer::frameCaptured, this,
             [this](const QImage &frame, const QSize &streamSize) {
                 if (!m_hostScreenSharingActive) {
@@ -318,6 +337,11 @@ void SessionCoordinator::leaveRoom()
     m_capturer->stop();
     m_hostScreenSharingActive = true;
     m_hostDepartedPending = false;
+    m_hostAudioKnown = false;
+    m_hostAudioStreamEnabled = true;
+    m_hostSpeakerMode = 0;
+    m_hostAudioPermGranted = true;
+    m_hostAudioSilenceWhileMuted = false;
     m_client->sendLeaveRoom();
     m_window->setSessionSharingIndicator(false, {});
     m_window->showHomePages();
@@ -360,11 +384,18 @@ void SessionCoordinator::enterRoomUi(const QString &roomId, bool isHost)
 {
     m_controlRequestPending = false;
     m_hostDepartedPending = false;
+    m_hostAudioKnown = false;
+    m_hostAudioStreamEnabled = true;
+    m_hostSpeakerMode = 0;
+    m_hostAudioPermGranted = true;
+    m_hostAudioSilenceWhileMuted = false;
     m_lastKnownLocalRole = isHost ? QStringLiteral("host") : QStringLiteral("controller");
     if (isHost) {
         m_hostScreenSharingActive = true;
     }
     m_window->showRoomPage(roomId, isHost);
+    m_window->updateRemoteAudioUi(m_remoteAudioMuted, m_hostAudioKnown, m_hostAudioStreamEnabled,
+                                  m_hostSpeakerMode, m_hostAudioPermGranted, m_hostAudioSilenceWhileMuted);
     m_window->recordRecentRoom(roomId, m_lastRoomHadPin);
     refreshMemberList();
     updateLocalControlUi();
@@ -598,6 +629,47 @@ void SessionCoordinator::handleHostDeparted()
         tr("Host left the room. Leave this session and rejoin the same room code to become the new host."));
     updateConnectionStatus(
         tr("Host left — leave the room and rejoin with the same code to become host (room stays open)."));
+}
+
+void SessionCoordinator::toggleRemoteAudioMute()
+{
+    m_remoteAudioMuted = !m_remoteAudioMuted;
+    m_rtc->setRemoteAudioMuted(m_remoteAudioMuted);
+    m_window->updateRemoteAudioUi(m_remoteAudioMuted, m_hostAudioKnown, m_hostAudioStreamEnabled,
+                                  m_hostSpeakerMode, m_hostAudioPermGranted, m_hostAudioSilenceWhileMuted);
+    updateConnectionStatus(m_remoteAudioMuted ? tr("PC audio muted (remote stream unaffected)")
+                                              : tr("PC audio enabled"));
+}
+
+void SessionCoordinator::cycleHostSpeakerMode()
+{
+    if (m_controller->localRole() == QStringLiteral("host")) {
+        return;
+    }
+    const QString selfId = m_controller->deviceId();
+    bool selfGranted = false;
+    for (const RoomMemberInfo &m : m_controller->members()) {
+        if (m.deviceId == selfId && m.controlState == QStringLiteral("control_granted")) {
+            selfGranted = true;
+            break;
+        }
+    }
+    if (!selfGranted) {
+        updateConnectionStatus(
+            tr("Grant remote control first to change mobile phone speaker mode remotely."));
+        return;
+    }
+    const uint8_t nextMode = (m_hostSpeakerMode + 1) % 3;
+    m_rtc->sendControlPayload(
+        protocol::packAudioControl(protocol::AudioSubCmd::SetSpeakerMode, nextMode));
+    if (nextMode == 1) {
+        updateConnectionStatus(
+            tr("Requesting Quiet Phone mode (phone speaker ~1%, boosted audio on PC)…"));
+    } else if (nextMode == 2) {
+        updateConnectionStatus(tr("Requesting Phone Mute (0%)…"));
+    } else {
+        updateConnectionStatus(tr("Restoring normal phone speaker volume…"));
+    }
 }
 
 } // namespace darpan

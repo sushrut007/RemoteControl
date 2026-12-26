@@ -14,12 +14,15 @@ import { Card, PrimaryButton, AppHeader, StatusPill } from '../../src/components
 import { useSessionStore } from '../../src/store/sessionStore';
 import { useSettingsStore, RecentRoom } from '../../src/store/settingsStore';
 import { coordinator } from '../../src/services/sessionCoordinator';
-import { useRouter } from 'expo-router';
+import { DarpanNative } from '../../src/services/native/DarpanNative';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 
 export default function JoinTab() {
   const router = useRouter();
-  const [roomId, setRoomId] = useState('');
+  const params = useLocalSearchParams<{ code?: string; asHost?: string }>();
+  const [roomId, setRoomId] = useState(params.code ? String(params.code).toUpperCase() : '');
   const [pin, setPin] = useState('');
+  const [joinAsHost, setJoinAsHost] = useState(params.asHost === '1');
   const [loading, setLoading] = useState(false);
   const awaitingJoinRef = useRef(false);
 
@@ -35,22 +38,40 @@ export default function JoinTab() {
   const isConnectedToRoom = Boolean(activeRoomId && role === 'controller');
 
   useEffect(() => {
-    if (awaitingJoinRef.current && isConnectedToRoom) {
+    if (params.code) {
+      setRoomId(String(params.code).toUpperCase());
+      setJoinAsHost(params.asHost === '1');
+    }
+  }, [params.code, params.asHost]);
+
+  useEffect(() => {
+    if (awaitingJoinRef.current && activeRoomId && role === 'controller') {
       awaitingJoinRef.current = false;
       setLoading(false);
       router.push('/session');
+    } else if (awaitingJoinRef.current && activeRoomId && role === 'host') {
+      awaitingJoinRef.current = false;
+      setLoading(false);
+      router.push('/host-session');
     }
-  }, [isConnectedToRoom, router]);
+  }, [activeRoomId, role, router]);
 
   useEffect(() => {
     if (awaitingJoinRef.current && lastError) {
       awaitingJoinRef.current = false;
       setLoading(false);
+      if (!activeRoomId && DarpanNative.isAvailable) {
+        DarpanNative.stopSession();
+      }
       Alert.alert('Unable to Join Room', lastError);
     }
-  }, [lastError]);
+  }, [lastError, activeRoomId]);
 
-  const handleJoin = (targetRoomId?: string, targetPin?: string) => {
+  const handleJoin = async (
+    targetRoomId?: string,
+    targetPin?: string,
+    targetRole: 'host' | 'controller' = joinAsHost ? 'host' : 'controller'
+  ) => {
     const code = (targetRoomId || roomId).trim().toUpperCase();
     if (code.length < 4) {
       Alert.alert('Invalid Code', 'Please enter a valid 5–6 character Room Code.');
@@ -63,8 +84,17 @@ export default function JoinTab() {
     }
 
     setLoading(true);
+    if (targetRole === 'host') {
+      const granted = await coordinator.ensureHostCaptureReady();
+      if (!granted) {
+        setLoading(false);
+        Alert.alert('Permission Denied', 'Screen capture permission is required to host.');
+        return;
+      }
+    }
+
     awaitingJoinRef.current = true;
-    coordinator.joinRoom(code, targetPin || (pin ? pin.trim() : undefined));
+    coordinator.joinRoom(code, targetPin || (pin ? pin.trim() : undefined), targetRole);
   };
 
   return (
@@ -107,7 +137,10 @@ export default function JoinTab() {
               placeholder="e.g. A9B2X"
               placeholderTextColor={colors.textMuted}
               value={roomId}
-              onChangeText={(text) => setRoomId(text.toUpperCase())}
+              onChangeText={(text) => {
+                setRoomId(text.toUpperCase());
+                setJoinAsHost(false);
+              }}
               autoCapitalize="characters"
               autoCorrect={false}
               maxLength={8}
@@ -128,7 +161,7 @@ export default function JoinTab() {
           </View>
 
           <PrimaryButton
-            title="Connect & Control PC"
+            title={joinAsHost ? 'Rejoin & Share Screen as Host' : 'Connect & Control PC'}
             loading={loading}
             onPress={() => handleJoin()}
             style={styles.joinBtn}
@@ -156,8 +189,9 @@ export default function JoinTab() {
                   onPress={() => {
                     if (room.pinRequired && !room.pin) {
                       setRoomId(room.roomId);
+                      setJoinAsHost(room.role === 'host');
                     } else {
-                      handleJoin(room.roomId, room.pin);
+                      handleJoin(room.roomId, room.pin, room.role === 'host' ? 'host' : 'controller');
                     }
                   }}
                 />

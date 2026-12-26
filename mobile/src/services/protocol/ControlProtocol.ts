@@ -14,7 +14,16 @@ export enum ControlType {
   MOUSE_WHEEL = 0x12,
   KEY_DOWN = 0x20,
   KEY_UP = 0x21,
+  AUDIO_CONTROL = 0x50,
+  AUDIO_STATE = 0x51,
 }
+
+export enum AudioSubCmd {
+  SET_STREAM_ENABLED = 1,
+  SET_SPEAKER_MODE = 2,
+}
+
+export type HostSpeakerMode = 0 | 1 | 2; // 0 = normal, 1 = quiet (1% + AGC), 2 = muted (0%)
 
 export enum MouseButton {
   LEFT = 0,
@@ -112,6 +121,32 @@ export class ControlProtocol {
   }
 
   /**
+   * Packs AudioControl packet: [0x01, 0x50, subCmd: u8, value: u8] = 4 bytes
+   */
+  static packAudioControl(subCmd: AudioSubCmd, value: number): Uint8Array {
+    return new Uint8Array([PROTOCOL_VERSION, ControlType.AUDIO_CONTROL, subCmd & 0xff, value & 0xff]);
+  }
+
+  /**
+   * Packs AudioState packet: [0x01, 0x51, streamEnabled: u8, speakerMode: u8, permissionGranted: u8, silenceWhileMuted: u8] = 6 bytes
+   */
+  static packAudioState(
+    streamEnabled: boolean,
+    speakerMode: HostSpeakerMode,
+    permissionGranted: boolean,
+    silenceWhileMuted: boolean
+  ): Uint8Array {
+    return new Uint8Array([
+      PROTOCOL_VERSION,
+      ControlType.AUDIO_STATE,
+      streamEnabled ? 1 : 0,
+      speakerMode & 0xff,
+      permissionGranted ? 1 : 0,
+      silenceWhileMuted ? 1 : 0,
+    ]);
+  }
+
+  /**
    * Unpacks a control packet received from desktop (e.g. when mobile is host)
    */
   static unpackControlMessage(data: Uint8Array): {
@@ -124,6 +159,12 @@ export class ControlProtocol {
     delta?: number;
     vk?: number;
     extended?: boolean;
+    subCmd?: AudioSubCmd;
+    value?: number;
+    streamEnabled?: boolean;
+    speakerMode?: HostSpeakerMode;
+    permissionGranted?: boolean;
+    silenceWhileMuted?: boolean;
   } | null {
     if (data.length < 2) return null;
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -167,6 +208,26 @@ export class ControlProtocol {
         down: type === ControlType.KEY_DOWN,
         vk: view.getUint16(2, true),
         extended: view.getUint16(4, true) === 1,
+      };
+    }
+
+    if (type === ControlType.AUDIO_CONTROL && data.length >= 4) {
+      return {
+        version,
+        type,
+        subCmd: view.getUint8(2) as AudioSubCmd,
+        value: view.getUint8(3),
+      };
+    }
+
+    if (type === ControlType.AUDIO_STATE && data.length >= 6) {
+      return {
+        version,
+        type,
+        streamEnabled: view.getUint8(2) !== 0,
+        speakerMode: Math.min(2, view.getUint8(3)) as HostSpeakerMode,
+        permissionGranted: view.getUint8(4) !== 0,
+        silenceWhileMuted: view.getUint8(5) !== 0,
       };
     }
 

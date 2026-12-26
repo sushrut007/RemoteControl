@@ -60,10 +60,17 @@ export default function HostTab() {
     }
     setLoading(true);
 
-    if (Platform.OS === 'android' && Platform.Version >= 33) {
-      try {
-        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
-      } catch (_) {}
+    if (Platform.OS === 'android') {
+      if (Platform.Version >= 33) {
+        try {
+          await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        } catch (_) {}
+      }
+      if (Platform.Version >= 29) {
+        try {
+          await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+        } catch (_) {}
+      }
     }
 
     if (DarpanNative.isAvailable) {
@@ -77,6 +84,41 @@ export default function HostTab() {
 
     awaitingHostRoomRef.current = true;
     coordinator.createRoom(pin ? pin.trim() : undefined);
+  };
+
+  const handleRejoinRecentRoom = async (recent: RecentRoom) => {
+    if (signalingStatus !== 'connected') {
+      Alert.alert('Signaling Offline', 'Waiting for connection to signaling server.');
+      return;
+    }
+    if (recent.role === 'host') {
+      if (recent.pinRequired && !recent.pin) {
+        router.push({
+          pathname: '/(tabs)/join',
+          params: { code: recent.roomId, asHost: '1' },
+        });
+        return;
+      }
+      setLoading(true);
+      const granted = await coordinator.ensureHostCaptureReady();
+      if (!granted) {
+        setLoading(false);
+        Alert.alert('Permission Denied', 'Screen capture permission is required to host.');
+        return;
+      }
+      awaitingHostRoomRef.current = true;
+      coordinator.joinRoom(recent.roomId, recent.pin, 'host');
+      return;
+    }
+    if (recent.pinRequired && !recent.pin) {
+      router.push({
+        pathname: '/(tabs)/join',
+        params: { code: recent.roomId },
+      });
+      return;
+    }
+    coordinator.joinRoom(recent.roomId, recent.pin, 'controller');
+    router.push('/(tabs)/join');
   };
 
   const handleStopSharing = () => {
@@ -217,18 +259,7 @@ export default function HostTab() {
                   title="Rejoin"
                   variant="outline"
                   style={styles.controlBtn}
-                  onPress={() => {
-                    if (signalingStatus !== 'connected') {
-                      Alert.alert('Signaling Offline', 'Waiting for connection to signaling server.');
-                      return;
-                    }
-                    if (r.pinRequired && !r.pin) {
-                      router.push('/(tabs)/join');
-                      return;
-                    }
-                    coordinator.joinRoom(r.roomId, r.pin);
-                    router.push('/(tabs)/join');
-                  }}
+                  onPress={() => handleRejoinRecentRoom(r)}
                 />
                 <TouchableOpacity
                   style={styles.removeRecentBtn}

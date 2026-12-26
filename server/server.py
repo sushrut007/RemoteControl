@@ -270,7 +270,19 @@ class RoomStore:
             )
 
         sole = next(iter(room.members.values()))
-        if room.host_device_id is None or sole.role != Role.HOST or room.host_device_id != sole.device_id:
+        if room.host_device_id is None:
+            if role_hint == Role.HOST.value and sole.role == Role.CONTROLLER:
+                member = Member(device_id=device_id, display_name=display_name, role=Role.HOST)
+                room.host_device_id = device_id
+                room.members[device_id] = member
+                self._device_room[device_id] = room_id
+                return room, member
+            raise SignalingError(
+                ROOM_FULL,
+                "Room is full — only one host and one controller are allowed",
+            )
+
+        if sole.role != Role.HOST or room.host_device_id != sole.device_id:
             raise SignalingError(
                 ROOM_FULL,
                 "Room is full — only one host and one controller are allowed",

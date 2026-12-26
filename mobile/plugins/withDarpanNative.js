@@ -307,6 +307,7 @@ const SCREEN_CAPTURE_SERVICE = `package com.darpan.remote
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -315,6 +316,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 
@@ -331,6 +333,9 @@ class DarpanScreenCaptureService : Service() {
         @Volatile
         var isForegroundReady: Boolean = false
             private set
+
+        @Volatile
+        private var keepScreenAwakeRequested: Boolean = false
 
         private val mainHandler = Handler(Looper.getMainLooper())
         private val pendingCallbacks = mutableListOf<(Boolean) -> Unit>()
@@ -356,10 +361,25 @@ class DarpanScreenCaptureService : Service() {
             }
         }
 
+        fun setKeepScreenAwake(enabled: Boolean) {
+            mainHandler.post {
+                keepScreenAwakeRequested = enabled
+                instance?.applyWakeLocks()
+            }
+        }
+
+        fun updatePausedStatus(pausedForLock: Boolean) {
+            mainHandler.post {
+                instance?.refreshNotification(pausedForLock)
+            }
+        }
+
         fun stop(context: Context) {
             mainHandler.post {
+                keepScreenAwakeRequested = false
                 notifyPending(false)
                 isForegroundReady = false
+                instance?.releaseWakeLocks()
                 try {
                     context.stopService(Intent(context, DarpanScreenCaptureService::class.java))
                 } catch (e: Throwable) {
@@ -381,16 +401,21 @@ class DarpanScreenCaptureService : Service() {
         }
     }
 
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         ensureForeground()
+        applyWakeLocks()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureForeground()
+        applyWakeLocks()
         mainHandler.post {
             notifyPending(isForegroundReady)
         }
@@ -399,6 +424,7 @@ class DarpanScreenCaptureService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        releaseWakeLocks()
         isForegroundReady = false
         if (instance == this) {
             instance = null
@@ -408,10 +434,54 @@ class DarpanScreenCaptureService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun applyWakeLocks() {
+        try {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            if (cpuWakeLock == null) {
+                cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Darpan:CaptureCpuLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (cpuWakeLock?.isHeld == false) {
+                cpuWakeLock?.acquire()
+            }
+
+            if (keepScreenAwakeRequested) {
+                if (screenWakeLock == null) {
+                    screenWakeLock = pm.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+                        "Darpan:KeepScreenAwake"
+                    ).apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (screenWakeLock?.isHeld == false) {
+                    screenWakeLock?.acquire()
+                }
+            } else {
+                if (screenWakeLock?.isHeld == true) {
+                    screenWakeLock?.release()
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "applyWakeLocks error", e)
+        }
+    }
+
+    private fun releaseWakeLocks() {
+        try {
+            if (screenWakeLock?.isHeld == true) screenWakeLock?.release()
+        } catch (_: Throwable) {}
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Throwable) {}
+    }
+
     private fun ensureForeground() {
         if (isForegroundReady) return
         createNotificationChannel()
-        val notification = createNotification()
+        val notification = createNotification(pausedForLock = false)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -429,6 +499,14 @@ class DarpanScreenCaptureService : Service() {
         }
     }
 
+    private fun refreshNotification(pausedForLock: Boolean) {
+        if (!isForegroundReady) return
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, createNotification(pausedForLock))
+        } catch (_: Throwable) {}
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -443,29 +521,55 @@ class DarpanScreenCaptureService : Service() {
         }
     }
 
-    private fun createNotification(): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Darpan Screen Sharing")
-            .setContentText("Sharing screen with remote session")
+    private fun createNotification(pausedForLock: Boolean): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (pausedForLock) {
+                putExtra("darpan_auto_resume", true)
+            }
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val contentIntent = if (launchIntent != null) {
+            PendingIntent.getActivity(this, 0, launchIntent, piFlags)
+        } else {
+            null
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (pausedForLock) "Darpan Screen Share Paused" else "Darpan Screen Sharing")
+            .setContentText(
+                if (pausedForLock) "Screen unlocked — tap to resume sharing to Desktop"
+                else "Sharing screen & audio with remote session"
+            )
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+            .setPriority(if (pausedForLock) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
+        return builder.build()
     }
 }
 `;
 
 const WEBRTC_BRIDGE = `package com.darpan.remote
 
+import android.Manifest
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -479,11 +583,14 @@ import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import org.webrtc.*
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 class DarpanWebRtcBridge(
     private val context: Context,
@@ -500,6 +607,8 @@ class DarpanWebRtcBridge(
         fun onFileBinary(bytes: ByteArray)
         fun onCaptureStopped(needsReauth: Boolean)
         fun onCaptureResumed()
+        fun onHostUnlockedNeedsReauth()
+        fun onAudioStateChanged(streamEnabled: Boolean, speakerMode: Int, permissionGranted: Boolean, silenceWhileMuted: Boolean)
         fun onError(message: String)
     }
 
@@ -510,6 +619,8 @@ class DarpanWebRtcBridge(
         private const val MAX_DPJ1_BYTES = 56 * 1024
         private const val FRAME_INTERVAL_MS = 90L
         private const val KEEPALIVE_FRAME_MS = 900L
+        private const val AUDIO_SAMPLE_RATE = 48000
+        private const val AUDIO_FRAME_SAMPLES = 960 // 20ms @ 48kHz
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -521,6 +632,32 @@ class DarpanWebRtcBridge(
     private var previewChannel: DataChannel? = null
     private var controlChannel: DataChannel? = null
     private var filesChannel: DataChannel? = null
+    private var audioChannel: DataChannel? = null
+
+    // Internal playback audio capture & speaker mode state (Mobile as Host)
+    private var audioCaptureThread: Thread? = null
+    private var audioRecord: AudioRecord? = null
+    @Volatile
+    private var audioCaptureRunning = false
+    @Volatile
+    private var audioStreamEnabled = true
+    @Volatile
+    private var hostSpeakerMode = 0 // 0 = normal, 1 = quiet (1% + AGC), 2 = muted (0%)
+    @Volatile
+    private var audioSilenceWhileMuted = false
+    private var audioSeq = 0
+    private var agcGain = 1.0f
+    private var savedVolumeIndex: Int? = null
+    private var savedWasMuted: Boolean? = null
+
+    // Remote audio playback (when Mobile receives audio as Client)
+    private var remoteAudioTrack: AudioTrack? = null
+    private var remoteAudioSampleRate = 0
+    private var remoteAudioChannels = 0
+    private var remoteAudioHasSeq = false
+    private var remoteAudioLastSeq = 0
+    @Volatile
+    private var remoteAudioMuted = false
 
     private var stunUrl: String = DEFAULT_STUN_URL
     private var turnUrl: String = ""
@@ -578,45 +715,76 @@ class DarpanWebRtcBridge(
     private val pendingLocalCandidates = mutableListOf<IceCandidate>()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
+    private val unlockRecoveryRunnable = Runnable {
+        if (!isHost || !isDeviceUnlockedAndInteractive()) return@Runnable
+        Log.i(TAG, "Unlock recovery tick: hasProjection=\${projection != null}, needsReauth=$captureNeedsReauth")
+        if (projection != null) {
+            captureNeedsReauth = false
+            DarpanScreenCaptureService.updatePausedStatus(false)
+            captureHandler?.post {
+                restartCaptureKeepingProjection()
+            }
+            startAudioCaptureIfPermitted()
+            mainHandler.post { listener.onCaptureResumed() }
+            broadcastAudioState()
+        } else if (captureNeedsReauth) {
+            DarpanScreenCaptureService.updatePausedStatus(true)
+            mainHandler.post {
+                listener.onCaptureStopped(true)
+                listener.onHostUnlockedNeedsReauth()
+            }
+        }
+    }
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (!isHost) return
             val action = intent?.action ?: return
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    mainHandler.removeCallbacks(unlockRecoveryRunnable)
                     Log.i(TAG, "Screen locked/off while hosting - keeping WebRTC session alive")
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    val km = context.getSystemService(KeyguardManager::class.java)
-                    val locked = km?.isKeyguardLocked == true
-                    if (action == Intent.ACTION_SCREEN_ON && locked) {
+                    if (!isDeviceUnlockedAndInteractive()) {
                         return
                     }
-                    Log.i(TAG, "Device unlocked/awake (action=$action, hasProjection=\${projection != null}, needsReauth=$captureNeedsReauth)")
-                    if (projection != null) {
-                        captureHandler?.post {
-                            restartCaptureKeepingProjection()
-                        }
-                        mainHandler.post { listener.onCaptureResumed() }
-                    } else if (captureNeedsReauth) {
-                        mainHandler.post { listener.onCaptureStopped(true) }
-                    }
+                    mainHandler.removeCallbacks(unlockRecoveryRunnable)
+                    mainHandler.postDelayed(unlockRecoveryRunnable, 350L)
                 }
             }
         }
+    }
+
+    fun isDeviceLocked(): Boolean {
+        return !isDeviceUnlockedAndInteractive()
+    }
+
+    fun isHostPausedNeedsReauth(): Boolean {
+        return isHost && captureNeedsReauth && projection == null
+    }
+
+    private fun isDeviceUnlockedAndInteractive(): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java)
+        val km = context.getSystemService(KeyguardManager::class.java)
+        val interactive = pm?.isInteractive ?: true
+        val locked = km?.isKeyguardLocked == true
+        return interactive && !locked
     }
 
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             if (!captureRunning) return
             try {
-                checkDisplayRotation()
-                val now = SystemClock.uptimeMillis()
-                val pkt = lastPreviewPacket
-                val ch = previewChannel
-                if (screenShareActive && pkt != null && ch != null && ch.state() == DataChannel.State.OPEN) {
-                    if (now - lastPreviewSendMs >= KEEPALIVE_FRAME_MS && ch.bufferedAmount() < 256 * 1024) {
-                        sendPreviewPacket(ch, pkt)
+                if (isDeviceUnlockedAndInteractive()) {
+                    checkDisplayRotation()
+                    val now = SystemClock.uptimeMillis()
+                    val pkt = lastPreviewPacket
+                    val ch = previewChannel
+                    if (screenShareActive && pkt != null && ch != null && ch.state() == DataChannel.State.OPEN) {
+                        if (now - lastPreviewSendMs >= KEEPALIVE_FRAME_MS && ch.bufferedAmount() < 256 * 1024) {
+                            sendPreviewPacket(ch, pkt)
+                        }
                     }
                 }
             } catch (e: Throwable) {
@@ -686,11 +854,13 @@ class DarpanWebRtcBridge(
 
     fun resumeHostCapture(resultCode: Int, data: Intent): Boolean {
         if (!isHost) return false
-        stopCaptureOnly()
+        stopCaptureOnly(restoreVolume = false)
         captureNeedsReauth = false
+        DarpanScreenCaptureService.updatePausedStatus(false)
         val ok = attachMediaProjectionAndStartCapture(resultCode, data)
         if (ok) {
             mainHandler.post { listener.onCaptureResumed() }
+            broadcastAudioState()
         }
         return ok
     }
@@ -717,9 +887,14 @@ class DarpanWebRtcBridge(
                 Log.i(TAG, "MediaProjection stopped by system (keeping WebRTC peer alive)")
                 if (projection !== proj) return
                 captureNeedsReauth = true
-                stopCaptureOnly()
+                stopCaptureOnly(restoreVolume = false)
+                val unlocked = isDeviceUnlockedAndInteractive()
+                DarpanScreenCaptureService.updatePausedStatus(unlocked)
                 mainHandler.post {
                     listener.onCaptureStopped(true)
+                    if (unlocked) {
+                        listener.onHostUnlockedNeedsReauth()
+                    }
                 }
             }
         }, captureHandler)
@@ -729,6 +904,8 @@ class DarpanWebRtcBridge(
             stopCaptureOnly()
             return false
         }
+        startAudioCaptureIfPermitted()
+        broadcastAudioState()
         return true
     }
 
@@ -761,17 +938,57 @@ class DarpanWebRtcBridge(
 
     private fun restartCaptureKeepingProjection() {
         val proj = projection ?: return
-        captureRunning = false
-        captureHandler?.removeCallbacks(heartbeatRunnable)
-        try { virtualDisplay?.release() } catch (_: Throwable) {}
-        try {
-            imageReader?.setOnImageAvailableListener(null, null)
-            imageReader?.close()
-        } catch (_: Throwable) {}
-        virtualDisplay = null
-        imageReader = null
-        if (projection === proj) {
+        val vd = virtualDisplay
+        if (vd == null) {
+            captureRunning = false
+            captureHandler?.removeCallbacks(heartbeatRunnable)
             startPreviewCaptureLoop()
+            return
+        }
+        // Keep the existing VirtualDisplay intact (Android 14+ forbids multiple createVirtualDisplay calls
+        // on the same MediaProjection token); swap only the ImageReader surface to resume fresh frames.
+        try {
+            val (screenW, screenH, dpi) = getDisplayMetricsInfo()
+            lastDisplayWidth = screenW
+            lastDisplayHeight = screenH
+            lastDisplayDpi = dpi
+            val (cw, ch) = computeCaptureSize(screenW, screenH)
+            captureWidth = cw
+            captureHeight = ch
+
+            val oldReader = imageReader
+            val newReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+            newReader.setOnImageAvailableListener({ r ->
+                if (!captureRunning) return@setOnImageAvailableListener
+                val now = SystemClock.uptimeMillis()
+                val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
+                try {
+                    if (now - lastCaptureEmitMs >= FRAME_INTERVAL_MS) {
+                        lastCaptureEmitMs = now
+                        sendPreviewFromImage(img)
+                    }
+                } finally {
+                    try { img.close() } catch (_: Throwable) {}
+                }
+            }, captureHandler)
+
+            if (projection === proj) {
+                imageReader = newReader
+                vd.resize(captureWidth, captureHeight, dpi)
+                vd.surface = newReader.surface
+                lastCaptureEmitMs = 0L
+                captureRunning = true
+                captureHandler?.removeCallbacks(heartbeatRunnable)
+                captureHandler?.postDelayed(heartbeatRunnable, 400L)
+            } else {
+                newReader.close()
+            }
+            try {
+                oldReader?.setOnImageAvailableListener(null, null)
+                oldReader?.close()
+            } catch (_: Throwable) {}
+        } catch (e: Throwable) {
+            Log.w(TAG, "restartCaptureKeepingProjection failed", e)
         }
     }
 
@@ -907,19 +1124,26 @@ class DarpanWebRtcBridge(
     private fun closePeerConnectionOnly() {
         pendingLocalCandidates.clear()
         pendingRemoteCandidates.clear()
+        stopRemoteAudioPlayback()
         try {
             previewChannel?.close()
             controlChannel?.close()
             filesChannel?.close()
+            audioChannel?.close()
             pc?.close()
         } catch (_: Throwable) {}
         previewChannel = null
         controlChannel = null
         filesChannel = null
+        audioChannel = null
         pc = null
     }
 
-    private fun stopCaptureOnly() {
+    private fun stopCaptureOnly(restoreVolume: Boolean = true) {
+        stopAudioCaptureOnly()
+        if (restoreVolume) {
+            restoreSavedAudioVolume()
+        }
         captureRunning = false
         captureHandler?.removeCallbacks(heartbeatRunnable)
         try {
@@ -939,13 +1163,18 @@ class DarpanWebRtcBridge(
     }
 
     fun stop() {
+        mainHandler.removeCallbacks(unlockRecoveryRunnable)
         unregisterScreenReceiver()
         isHost = false
         captureNeedsReauth = false
         isPointerDown = false
         hostControlGranted = false
         lastPreviewPacket = null
-        stopCaptureOnly()
+        stopCaptureOnly(restoreVolume = true)
+        stopRemoteAudioPlayback()
+        hostSpeakerMode = 0
+        audioSilenceWhileMuted = false
+        DarpanScreenCaptureService.updatePausedStatus(false)
         try {
             captureThread?.quitSafely()
         } catch (_: Throwable) {}
@@ -1025,6 +1254,13 @@ class DarpanWebRtcBridge(
         wireDataChannel(controlChannel)
         filesChannel = pc?.createDataChannel("darpan.files", init)
         wireDataChannel(filesChannel)
+
+        val audioInit = DataChannel.Init().apply {
+            ordered = false
+            maxRetransmits = 0
+        }
+        audioChannel = pc?.createDataChannel("darpan.audio", audioInit)
+        wireDataChannel(audioChannel)
     }
 
     private fun wireDataChannel(channel: DataChannel?) {
@@ -1073,6 +1309,9 @@ class DarpanWebRtcBridge(
                     override fun onStateChange() {
                         if (channel.state() == DataChannel.State.OPEN) {
                             mainHandler.post { listener.onConnected() }
+                            if (isHost) {
+                                broadcastAudioState()
+                            }
                         }
                     }
                     override fun onMessage(buffer: DataChannel.Buffer?) {
@@ -1096,6 +1335,24 @@ class DarpanWebRtcBridge(
                     }
                 })
             }
+            "darpan.audio" -> {
+                audioChannel = channel
+                channel.registerObserver(object : DataChannel.Observer {
+                    override fun onBufferedAmountChange(amount: Long) {}
+                    override fun onStateChange() {
+                        if (isHost && channel.state() == DataChannel.State.OPEN) {
+                            broadcastAudioState()
+                        }
+                    }
+                    override fun onMessage(buffer: DataChannel.Buffer?) {
+                        if (isHost) return
+                        buffer ?: return
+                        val bytes = ByteArray(buffer.data.remaining())
+                        buffer.data.get(bytes)
+                        handleIncomingAudioPacket(bytes)
+                    }
+                })
+            }
         }
     }
 
@@ -1114,7 +1371,23 @@ class DarpanWebRtcBridge(
         val payloadBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
         mainHandler.post { listener.onControlPayload(payloadBase64) }
 
-        if (!isHost || !hostControlGranted) return
+        if (!isHost) return
+
+        // Audio control commands: SetStreamEnabled (1) allowed while hosting; SetSpeakerMode (2) requires control
+        if (type == 0x50.toByte() && bytes.size >= 4) {
+            val subCmd = bytes[2].toInt() and 0xff
+            val value = bytes[3].toInt() and 0xff
+            mainHandler.post {
+                if (subCmd == 1) {
+                    setAudioStreamEnabled(value != 0)
+                } else if (subCmd == 2 && hostControlGranted) {
+                    setHostSpeakerMode(value)
+                }
+            }
+            return
+        }
+
+        if (!hostControlGranted) return
 
         mainHandler.post {
             val (swInt, shInt, _) = getDisplayMetricsInfo()
@@ -1455,8 +1728,7 @@ class DarpanWebRtcBridge(
 
     private fun sendPreviewFromImage(image: android.media.Image) {
         if (!screenShareActive) return
-        val pm = context.getSystemService(PowerManager::class.java)
-        if (pm != null && !pm.isInteractive) return
+        if (!isDeviceUnlockedAndInteractive()) return
         try {
             val plane = image.planes[0]
             val buffer = plane.buffer
@@ -1554,6 +1826,356 @@ class DarpanWebRtcBridge(
         }
     }
 
+    fun hasAudioRecordPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun setAudioStreamEnabled(enabled: Boolean) {
+        audioStreamEnabled = enabled
+        if (isHost) {
+            if (enabled) {
+                startAudioCaptureIfPermitted()
+            } else {
+                stopAudioCaptureOnly()
+            }
+            broadcastAudioState()
+        }
+    }
+
+    fun setHostSpeakerMode(mode: Int) {
+        val normalized = mode.coerceIn(0, 2)
+        if (!isHost) return
+        val am = context.getSystemService(AudioManager::class.java)
+        if (am != null) {
+            try {
+                if (normalized == 0) {
+                    restoreSavedAudioVolume()
+                } else {
+                    if (savedVolumeIndex == null) {
+                        savedVolumeIndex = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        savedWasMuted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            am.isStreamMute(AudioManager.STREAM_MUSIC)
+                        } else {
+                            false
+                        }
+                    }
+                    if (normalized == 1) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                        }
+                        val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            am.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+                        } else {
+                            0
+                        }
+                        val quietIndex = maxOf(minVol + 1, 1)
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, quietIndex, 0)
+                        agcGain = 8.0f
+                        audioSilenceWhileMuted = false
+                    } else if (normalized == 2) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                        }
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "setHostSpeakerMode($normalized) failed", e)
+            }
+        }
+        hostSpeakerMode = normalized
+        if (normalized != 2) {
+            audioSilenceWhileMuted = false
+        }
+        broadcastAudioState()
+    }
+
+    private fun restoreSavedAudioVolume() {
+        val vol = savedVolumeIndex ?: return
+        val wasMuted = savedWasMuted ?: false
+        savedVolumeIndex = null
+        savedWasMuted = null
+        val am = context.getSystemService(AudioManager::class.java) ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    if (wasMuted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+                    0
+                )
+            }
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
+        } catch (e: Throwable) {
+            Log.w(TAG, "restoreSavedAudioVolume failed", e)
+        }
+    }
+
+    fun getAudioStateMap(): Triple<Boolean, Int, Pair<Boolean, Boolean>> {
+        return Triple(audioStreamEnabled, hostSpeakerMode, Pair(hasAudioRecordPermission(), audioSilenceWhileMuted))
+    }
+
+    fun broadcastAudioState() {
+        val permGranted = hasAudioRecordPermission()
+        mainHandler.post {
+            listener.onAudioStateChanged(audioStreamEnabled, hostSpeakerMode, permGranted, audioSilenceWhileMuted)
+        }
+        val ch = controlChannel
+        if (isHost && ch != null && ch.state() == DataChannel.State.OPEN) {
+            val packet = byteArrayOf(
+                0x01.toByte(),
+                0x51.toByte(),
+                if (audioStreamEnabled) 1.toByte() else 0.toByte(),
+                hostSpeakerMode.toByte(),
+                if (permGranted) 1.toByte() else 0.toByte(),
+                if (audioSilenceWhileMuted) 1.toByte() else 0.toByte()
+            )
+            try {
+                ch.send(DataChannel.Buffer(ByteBuffer.wrap(packet), true))
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun refreshAudioPermissionAndCapture() {
+        if (isHost && audioStreamEnabled) {
+            startAudioCaptureIfPermitted()
+            broadcastAudioState()
+        }
+    }
+
+    private fun startAudioCaptureIfPermitted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (!isHost || !audioStreamEnabled) return
+        val proj = projection ?: return
+        if (!hasAudioRecordPermission()) return
+        if (audioCaptureRunning && audioRecord != null) return
+
+        stopAudioCaptureOnly()
+
+        try {
+            val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(proj)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(AUDIO_SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build()
+
+            val minBuf = AudioRecord.getMinBufferSize(
+                AUDIO_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val bufSize = maxOf(minBuf * 2, AUDIO_FRAME_SAMPLES * 2 * 4)
+
+            val recorder = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufSize)
+                .setAudioPlaybackCaptureConfig(playbackConfig)
+                .build()
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                return
+            }
+
+            audioRecord = recorder
+            audioCaptureRunning = true
+            recorder.startRecording()
+
+            val t = Thread {
+                val samples = ShortArray(AUDIO_FRAME_SAMPLES)
+                val outBytes = ByteArray(12 + AUDIO_FRAME_SAMPLES * 2)
+                outBytes[0] = 'D'.code.toByte()
+                outBytes[1] = 'P'.code.toByte()
+                outBytes[2] = 'A'.code.toByte()
+                outBytes[3] = '1'.code.toByte()
+                outBytes[4] = 1.toByte() // mono
+                val rateDiv = AUDIO_SAMPLE_RATE / 100
+                outBytes[6] = (rateDiv and 0xff).toByte()
+                outBytes[7] = ((rateDiv shr 8) and 0xff).toByte()
+
+                val am = context.getSystemService(AudioManager::class.java)
+                var silentFrames = 0
+
+                while (audioCaptureRunning && !Thread.currentThread().isInterrupted) {
+                    val readCount = try {
+                        recorder.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
+                    } catch (_: Throwable) {
+                        -1
+                    }
+                    if (readCount <= 0) {
+                        if (!audioCaptureRunning) break
+                        try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    var maxAbs = 0
+                    for (i in 0 until readCount) {
+                        val s = samples[i].toInt()
+                        val a = abs(s)
+                        if (a > maxAbs) maxAbs = a
+                        sumSq += s.toDouble() * s.toDouble()
+                    }
+                    val rms = sqrt(sumSq / readCount).toFloat()
+
+                    if (hostSpeakerMode == 2) {
+                        if (maxAbs <= 2) {
+                            if (am?.isMusicActive == true) {
+                                silentFrames++
+                                if (silentFrames == 75 && !audioSilenceWhileMuted) {
+                                    audioSilenceWhileMuted = true
+                                    broadcastAudioState()
+                                }
+                            }
+                        } else {
+                            silentFrames = 0
+                            if (audioSilenceWhileMuted) {
+                                audioSilenceWhileMuted = false
+                                broadcastAudioState()
+                            }
+                        }
+                    } else {
+                        silentFrames = 0
+                    }
+
+                    if (hostSpeakerMode == 1) {
+                        // Quiet speaker (1%) AGC: boost whisper-level mix back to clear listening volume
+                        if (rms >= 8f) {
+                            val targetGain = (5500f / rms).coerceIn(1.0f, 40.0f)
+                            agcGain = agcGain * 0.85f + targetGain * 0.15f
+                        } else {
+                            agcGain = (agcGain * 0.96f).coerceAtLeast(1.0f)
+                        }
+                        if (agcGain > 1.05f) {
+                            for (i in 0 until readCount) {
+                                val scaled = (samples[i] * agcGain).toInt().coerceIn(-32767, 32767)
+                                samples[i] = scaled.toShort()
+                            }
+                        }
+                    }
+
+                    if (maxAbs == 0 && hostSpeakerMode != 1) {
+                        // Skip pure silence frames so DataChannel stays quiet when idle
+                        continue
+                    }
+
+                    val seq = audioSeq++
+                    outBytes[5] = if (hostSpeakerMode == 1) 1.toByte() else 0.toByte()
+                    outBytes[8] = (seq and 0xff).toByte()
+                    outBytes[9] = ((seq shr 8) and 0xff).toByte()
+                    outBytes[10] = ((seq shr 16) and 0xff).toByte()
+                    outBytes[11] = ((seq shr 24) and 0xff).toByte()
+
+                    var offset = 12
+                    for (i in 0 until readCount) {
+                        val s = samples[i].toInt()
+                        outBytes[offset++] = (s and 0xff).toByte()
+                        outBytes[offset++] = ((s shr 8) and 0xff).toByte()
+                    }
+
+                    val ch = audioChannel
+                    if (audioStreamEnabled && ch != null && ch.state() == DataChannel.State.OPEN && ch.bufferedAmount() < 64 * 1024) {
+                        try {
+                            ch.send(DataChannel.Buffer(ByteBuffer.wrap(outBytes, 0, offset), true))
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+            t.name = "DarpanAudioCapture"
+            t.start()
+            audioCaptureThread = t
+        } catch (e: Throwable) {
+            Log.e(TAG, "startAudioCaptureIfPermitted failed", e)
+            stopAudioCaptureOnly()
+        }
+    }
+
+    private fun stopAudioCaptureOnly() {
+        audioCaptureRunning = false
+        try { audioCaptureThread?.interrupt() } catch (_: Throwable) {}
+        audioCaptureThread = null
+        val rec = audioRecord
+        audioRecord = null
+        try { rec?.stop() } catch (_: Throwable) {}
+        try { rec?.release() } catch (_: Throwable) {}
+    }
+
+    fun setRemoteAudioMuted(muted: Boolean) {
+        remoteAudioMuted = muted
+    }
+
+    private fun handleIncomingAudioPacket(bytes: ByteArray) {
+        if (remoteAudioMuted || bytes.size < 14) return
+        if (bytes[0] != 'D'.code.toByte() || bytes[1] != 'P'.code.toByte() || bytes[2] != 'A'.code.toByte() || bytes[3] != '1'.code.toByte()) {
+            return
+        }
+        val channels = bytes[4].toInt() and 0xff
+        val rateDiv = (bytes[6].toInt() and 0xff) or ((bytes[7].toInt() and 0xff) shl 8)
+        val sampleRate = rateDiv * 100
+        val seq = (bytes[8].toInt() and 0xff) or
+            ((bytes[9].toInt() and 0xff) shl 8) or
+            ((bytes[10].toInt() and 0xff) shl 16) or
+            ((bytes[11].toInt() and 0xff) shl 24)
+        if (remoteAudioHasSeq && (seq - remoteAudioLastSeq) <= 0) {
+            return
+        }
+        remoteAudioHasSeq = true
+        remoteAudioLastSeq = seq
+
+        if (sampleRate !in 8000..96000 || (channels != 1 && channels != 2)) return
+        if (remoteAudioTrack == null || remoteAudioSampleRate != sampleRate || remoteAudioChannels != channels) {
+            stopRemoteAudioPlayback()
+            try {
+                val outMask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+                val minBuf = AudioTrack.getMinBufferSize(sampleRate, outMask, AudioFormat.ENCODING_PCM_16BIT)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(outMask)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(maxOf(minBuf * 2, 8192))
+                    .build()
+                track.play()
+                remoteAudioTrack = track
+                remoteAudioSampleRate = sampleRate
+                remoteAudioChannels = channels
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed creating AudioTrack", e)
+                return
+            }
+        }
+        try {
+            remoteAudioTrack?.write(bytes, 12, bytes.size - 12, AudioTrack.WRITE_NON_BLOCKING)
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopRemoteAudioPlayback() {
+        val t = remoteAudioTrack
+        remoteAudioTrack = null
+        remoteAudioSampleRate = 0
+        remoteAudioChannels = 0
+        remoteAudioHasSeq = false
+        remoteAudioLastSeq = 0
+        try { t?.stop() } catch (_: Throwable) {}
+        try { t?.release() } catch (_: Throwable) {}
+    }
+
     private fun createOffer() {
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
@@ -1621,6 +2243,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
@@ -1655,9 +2278,24 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
     private var lastAppliedClipSha: String = ""
     @Volatile
     private var lastEmittedClipSha: String = ""
+    @Volatile
+    private var keepScreenAwakeEnabled: Boolean = false
 
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         emitClipboardIfChanged()
+    }
+
+    private val lifecycleListener = object : LifecycleEventListener {
+        override fun onHostResume() {
+            applyWindowKeepScreenOn()
+            if (bridge?.isHostPausedNeedsReauth() == true && bridge?.isDeviceLocked() == false) {
+                sendEvent("onHostUnlockedNeedsReauth", null)
+            }
+        }
+
+        override fun onHostPause() {}
+
+        override fun onHostDestroy() {}
     }
 
     private val activityListener = object : BaseActivityEventListener() {
@@ -1744,6 +2382,7 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
 
     init {
         reactContext.addActivityEventListener(activityListener)
+        reactContext.addLifecycleEventListener(lifecycleListener)
         initBridge()
     }
 
@@ -1819,6 +2458,25 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
                 sendEvent("onCaptureResumed", null)
             }
 
+            override fun onHostUnlockedNeedsReauth() {
+                sendEvent("onHostUnlockedNeedsReauth", null)
+            }
+
+            override fun onAudioStateChanged(
+                streamEnabled: Boolean,
+                speakerMode: Int,
+                permissionGranted: Boolean,
+                silenceWhileMuted: Boolean
+            ) {
+                val params = Arguments.createMap().apply {
+                    putBoolean("streamEnabled", streamEnabled)
+                    putInt("speakerMode", speakerMode)
+                    putBoolean("permissionGranted", permissionGranted)
+                    putBoolean("silenceWhileMuted", silenceWhileMuted)
+                }
+                sendEvent("onAudioStateChanged", params)
+            }
+
             override fun onError(message: String) {
                 val params = Arguments.createMap().apply {
                     putString("message", message)
@@ -1885,6 +2543,10 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun resumeScreenCapture(promise: Promise) {
+        if (bridge?.isDeviceLocked() == true) {
+            promise.reject("DEVICE_LOCKED", "Device is still locked")
+            return
+        }
         val activity = reactContext.currentActivity
         if (activity == null) {
             promise.reject("NO_ACTIVITY", "Current activity is null")
@@ -1903,6 +2565,67 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
             pendingResumePromise = null
             promise.reject("CAPTURE_INTENT_ERROR", e.message)
         }
+    }
+
+    @ReactMethod
+    fun isDeviceLocked(promise: Promise) {
+        promise.resolve(bridge?.isDeviceLocked() ?: false)
+    }
+
+    @ReactMethod
+    fun setKeepScreenOn(enabled: Boolean) {
+        keepScreenAwakeEnabled = enabled
+        DarpanScreenCaptureService.setKeepScreenAwake(enabled)
+        applyWindowKeepScreenOn()
+    }
+
+    private fun applyWindowKeepScreenOn() {
+        val activity = reactContext.currentActivity ?: return
+        activity.runOnUiThread {
+            try {
+                if (keepScreenAwakeEnabled) {
+                    activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    @ReactMethod
+    fun setHostSpeakerMode(mode: Int) {
+        bridge?.setHostSpeakerMode(mode)
+    }
+
+    @ReactMethod
+    fun setAudioStreamEnabled(enabled: Boolean) {
+        bridge?.setAudioStreamEnabled(enabled)
+    }
+
+    @ReactMethod
+    fun setRemoteAudioMuted(muted: Boolean) {
+        bridge?.setRemoteAudioMuted(muted)
+    }
+
+    @ReactMethod
+    fun getAudioState(promise: Promise) {
+        val state = bridge?.getAudioStateMap()
+        if (state == null) {
+            promise.resolve(null)
+            return
+        }
+        val map = Arguments.createMap().apply {
+            putBoolean("streamEnabled", state.first)
+            putInt("speakerMode", state.second)
+            putBoolean("permissionGranted", state.third.first)
+            putBoolean("silenceWhileMuted", state.third.second)
+        }
+        promise.resolve(map)
+    }
+
+    @ReactMethod
+    fun refreshAudioPermission() {
+        bridge?.refreshAudioPermissionAndCapture()
     }
 
     @ReactMethod
@@ -2118,6 +2841,8 @@ class DarpanNativeModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun stopSession() {
+        keepScreenAwakeEnabled = false
+        applyWindowKeepScreenOn()
         bridge?.stop()
         DarpanScreenCaptureService.stop(reactContext)
     }
@@ -2330,6 +3055,8 @@ function withDarpanNative(config) {
         addPerm('android.permission.FOREGROUND_SERVICE');
         addPerm('android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION');
         addPerm('android.permission.POST_NOTIFICATIONS');
+        addPerm('android.permission.RECORD_AUDIO');
+        addPerm('android.permission.WAKE_LOCK');
 
         const app = manifest.application[0];
         app.service = app.service || [];

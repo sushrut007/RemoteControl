@@ -37,6 +37,13 @@ export interface ClipboardChangedEvent {
   base64?: string;
 }
 
+export interface AudioStateEvent {
+  streamEnabled: boolean;
+  speakerMode: 0 | 1 | 2;
+  permissionGranted: boolean;
+  silenceWhileMuted: boolean;
+}
+
 export interface DarpanNativeListeners {
   onLocalOffer?: (sdp: string, targetDeviceId: string) => void;
   onLocalAnswer?: (sdp: string, targetDeviceId: string) => void;
@@ -49,6 +56,8 @@ export interface DarpanNativeListeners {
   onClipboardChanged?: (event: ClipboardChangedEvent) => void;
   onCaptureStopped?: (needsReauth: boolean) => void;
   onCaptureResumed?: () => void;
+  onHostUnlockedNeedsReauth?: () => void;
+  onAudioStateChanged?: (event: AudioStateEvent) => void;
   onError?: (message: string) => void;
 }
 
@@ -106,6 +115,19 @@ class DarpanNativeBridge {
       }),
       DeviceEventEmitter.addListener('onCaptureResumed', () => {
         this.listeners.onCaptureResumed?.();
+      }),
+      DeviceEventEmitter.addListener('onHostUnlockedNeedsReauth', () => {
+        this.listeners.onHostUnlockedNeedsReauth?.();
+      }),
+      DeviceEventEmitter.addListener('onAudioStateChanged', (data) => {
+        if (data) {
+          this.listeners.onAudioStateChanged?.({
+            streamEnabled: Boolean(data.streamEnabled),
+            speakerMode: Math.min(2, Math.max(0, Number(data.speakerMode || 0))) as 0 | 1 | 2,
+            permissionGranted: Boolean(data.permissionGranted),
+            silenceWhileMuted: Boolean(data.silenceWhileMuted),
+          });
+        }
       }),
       DeviceEventEmitter.addListener('onError', (data) => {
         this.listeners.onError?.(data?.message);
@@ -166,6 +188,54 @@ class DarpanNativeBridge {
       return await DarpanModule.isHostCaptureActive();
     } catch {
       return false;
+    }
+  }
+
+  async isDeviceLocked(): Promise<boolean> {
+    if (!this.isAvailable || typeof DarpanModule.isDeviceLocked !== 'function') return false;
+    try {
+      return await DarpanModule.isDeviceLocked();
+    } catch {
+      return false;
+    }
+  }
+
+  setKeepScreenOn(enabled: boolean) {
+    if (this.isAvailable && typeof DarpanModule.setKeepScreenOn === 'function') {
+      DarpanModule.setKeepScreenOn(enabled);
+    }
+  }
+
+  setHostSpeakerMode(mode: 0 | 1 | 2) {
+    if (this.isAvailable && typeof DarpanModule.setHostSpeakerMode === 'function') {
+      DarpanModule.setHostSpeakerMode(mode);
+    }
+  }
+
+  setAudioStreamEnabled(enabled: boolean) {
+    if (this.isAvailable && typeof DarpanModule.setAudioStreamEnabled === 'function') {
+      DarpanModule.setAudioStreamEnabled(enabled);
+    }
+  }
+
+  setRemoteAudioMuted(muted: boolean) {
+    if (this.isAvailable && typeof DarpanModule.setRemoteAudioMuted === 'function') {
+      DarpanModule.setRemoteAudioMuted(muted);
+    }
+  }
+
+  async getAudioState(): Promise<AudioStateEvent | null> {
+    if (!this.isAvailable || typeof DarpanModule.getAudioState !== 'function') return null;
+    try {
+      return await DarpanModule.getAudioState();
+    } catch {
+      return null;
+    }
+  }
+
+  refreshAudioPermission() {
+    if (this.isAvailable && typeof DarpanModule.refreshAudioPermission === 'function') {
+      DarpanModule.refreshAudioPermission();
     }
   }
 

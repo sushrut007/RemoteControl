@@ -1,4 +1,4 @@
-import { ControlProtocol, ControlType, MouseButton, WindowsVK } from '../src/services/protocol/ControlProtocol';
+import { AudioSubCmd, ControlProtocol, ControlType, MouseButton, WindowsVK } from '../src/services/protocol/ControlProtocol';
 import { PreviewProtocol } from '../src/services/protocol/PreviewProtocol';
 
 describe('ControlProtocol', () => {
@@ -43,6 +43,28 @@ describe('ControlProtocol', () => {
     expect(unpacked?.type).toBe(ControlType.KEY_DOWN);
     expect(unpacked?.down).toBe(true);
     expect(unpacked?.vk).toBe(WindowsVK.ENTER);
+  });
+
+  test('packs and unpacks AudioControl correctly', () => {
+    const packet = ControlProtocol.packAudioControl(AudioSubCmd.SET_SPEAKER_MODE, 1);
+    expect(packet.length).toBe(4);
+
+    const unpacked = ControlProtocol.unpackControlMessage(packet);
+    expect(unpacked?.type).toBe(ControlType.AUDIO_CONTROL);
+    expect(unpacked?.subCmd).toBe(AudioSubCmd.SET_SPEAKER_MODE);
+    expect(unpacked?.value).toBe(1);
+  });
+
+  test('packs and unpacks AudioState correctly', () => {
+    const packet = ControlProtocol.packAudioState(true, 1, true, false);
+    expect(packet.length).toBe(6);
+
+    const unpacked = ControlProtocol.unpackControlMessage(packet);
+    expect(unpacked?.type).toBe(ControlType.AUDIO_STATE);
+    expect(unpacked?.streamEnabled).toBe(true);
+    expect(unpacked?.speakerMode).toBe(1);
+    expect(unpacked?.permissionGranted).toBe(true);
+    expect(unpacked?.silenceWhileMuted).toBe(false);
   });
 });
 

@@ -148,6 +148,10 @@ DarpanMainWindow::DarpanMainWindow(QWidget *parent)
             &darpan::SessionCoordinator::toggleHostScreenSharing);
     connect(m_fullscreenVideoBtn, &QPushButton::clicked, m_videoWidget, &VideoDisplayWidget::toggleFullscreen);
     connect(m_detachVideoBtn, &QPushButton::clicked, m_videoWidget, &VideoDisplayWidget::toggleDetached);
+    connect(m_remoteAudioMuteBtn, &QPushButton::clicked, m_coordinator,
+            &darpan::SessionCoordinator::toggleRemoteAudioMute);
+    connect(m_hostSpeakerModeBtn, &QPushButton::clicked, m_coordinator,
+            &darpan::SessionCoordinator::cycleHostSpeakerMode);
     connect(m_videoWidget, &VideoDisplayWidget::fullscreenChanged, this, [this](bool active) {
         if (m_fullscreenVideoBtn) {
             m_fullscreenVideoBtn->setText(active ? tr("Exit full screen (Esc)") : tr("Full screen"));
@@ -206,6 +210,12 @@ void DarpanMainWindow::setRoomHostUi(bool isHost)
     if (m_detachVideoBtn) {
         m_detachVideoBtn->setVisible(true);
     }
+    if (m_remoteAudioMuteBtn) {
+        m_remoteAudioMuteBtn->setVisible(!isHost);
+    }
+    if (m_hostSpeakerModeBtn) {
+        m_hostSpeakerModeBtn->setVisible(false);
+    }
     m_videoWidget->setPreviewMode(isHost ? VideoDisplayWidget::PreviewMode::HostLocal
                                          : VideoDisplayWidget::PreviewMode::RemotePeer);
     if (m_videoWidget->frame().isNull()) {
@@ -220,6 +230,49 @@ void DarpanMainWindow::setSessionSharingIndicator(bool active, const QString &me
     }
     m_privacyBanner->setVisible(active);
     m_privacyBanner->setText(message);
+}
+
+void DarpanMainWindow::updateRemoteAudioUi(bool pcMuted, bool hostAudioKnown, bool hostStreamEnabled,
+                                           uint8_t hostSpeakerMode, bool hostPermGranted,
+                                           bool hostSilenceWhileMuted)
+{
+    if (m_remoteAudioMuteBtn) {
+        m_remoteAudioMuteBtn->setText(pcMuted ? tr("PC Sound: Muted") : tr("PC Sound: On"));
+        m_remoteAudioMuteBtn->setObjectName(pcMuted ? QStringLiteral("DangerButton")
+                                                    : QStringLiteral("SecondaryButton"));
+        m_remoteAudioMuteBtn->style()->unpolish(m_remoteAudioMuteBtn);
+        m_remoteAudioMuteBtn->style()->polish(m_remoteAudioMuteBtn);
+    }
+    if (m_hostSpeakerModeBtn) {
+        m_hostSpeakerModeBtn->setVisible(hostAudioKnown);
+        QString label;
+        QString styleName = QStringLiteral("SecondaryButton");
+        if (!hostPermGranted) {
+            label = tr("Phone Audio: Permission Needed");
+            styleName = QStringLiteral("DangerButton");
+        } else if (!hostStreamEnabled) {
+            label = tr("Phone Stream: Off");
+        } else if (hostSpeakerMode == 1) {
+            label = tr("Phone: Quiet (1%)");
+            styleName = QStringLiteral("PrimaryButton");
+        } else if (hostSpeakerMode == 2) {
+            label = tr("Phone: Muted (0%)");
+            styleName = QStringLiteral("DangerButton");
+        } else {
+            label = tr("Phone: Normal");
+        }
+        m_hostSpeakerModeBtn->setText(label);
+        m_hostSpeakerModeBtn->setObjectName(styleName);
+        m_hostSpeakerModeBtn->style()->unpolish(m_hostSpeakerModeBtn);
+        m_hostSpeakerModeBtn->style()->polish(m_hostSpeakerModeBtn);
+        if (hostSilenceWhileMuted && hostSpeakerMode == 2) {
+            m_hostSpeakerModeBtn->setToolTip(
+                tr("Android OS silenced playback capture at 0% volume. Click to switch back or use Quiet (1%)."));
+        } else {
+            m_hostSpeakerModeBtn->setToolTip(
+                tr("Cycle phone speaker mode: Normal -> Quiet (1% + boosted PC sound) -> Muted (0%)"));
+        }
+    }
 }
 
 bool DarpanMainWindow::confirmGrantControl(const QString &peerDisplayName)
@@ -361,6 +414,12 @@ void DarpanMainWindow::showHomePages()
     }
     if (m_detachVideoBtn) {
         m_detachVideoBtn->setVisible(false);
+    }
+    if (m_remoteAudioMuteBtn) {
+        m_remoteAudioMuteBtn->setVisible(false);
+    }
+    if (m_hostSpeakerModeBtn) {
+        m_hostSpeakerModeBtn->setVisible(false);
     }
     if (m_detachedPlaceholder) {
         m_detachedPlaceholder->setVisible(false);
@@ -668,6 +727,14 @@ QWidget *DarpanMainWindow::buildPageRoom()
     m_detachVideoBtn->setIcon(tintedSvgIcon(QStringLiteral(":/assets/icons/monitor.svg"), QColor(QStringLiteral("#fafafa")), 14));
     m_detachVideoBtn->setVisible(false);
 
+    m_remoteAudioMuteBtn = new QPushButton(tr("PC Sound: On"));
+    m_remoteAudioMuteBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_remoteAudioMuteBtn->setVisible(false);
+
+    m_hostSpeakerModeBtn = new QPushButton(tr("Phone: Normal"));
+    m_hostSpeakerModeBtn->setObjectName(QStringLiteral("SecondaryButton"));
+    m_hostSpeakerModeBtn->setVisible(false);
+
     m_videoWidget = new VideoDisplayWidget;
     m_videoPanel = new QWidget;
     auto *videoColumn = new QVBoxLayout(m_videoPanel);
@@ -678,6 +745,8 @@ QWidget *DarpanMainWindow::buildPageRoom()
     videoToolbar->setContentsMargins(0, 0, 0, 0);
     videoToolbar->setSpacing(8);
     videoToolbar->addStretch();
+    videoToolbar->addWidget(m_remoteAudioMuteBtn);
+    videoToolbar->addWidget(m_hostSpeakerModeBtn);
     videoToolbar->addWidget(m_detachVideoBtn);
     videoToolbar->addWidget(m_fullscreenVideoBtn);
     videoColumn->addLayout(videoToolbar);

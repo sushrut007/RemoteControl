@@ -3,6 +3,7 @@
 #include "ClipboardSyncManager.h"
 #include "FileTransferManager.h"
 #include "ControlProtocol.h"
+#include "Platform/Windows/AudioPlayer.h"
 #include "Platform/Windows/InputInjector.h"
 #include "Platform/Windows/MfH264Codec.h"
 
@@ -55,9 +56,11 @@ struct WebRtcSession::Impl
     std::shared_ptr<rtc::DataChannel> previewChannel;
     std::shared_ptr<rtc::DataChannel> controlChannel;
     std::shared_ptr<rtc::DataChannel> filesChannel;
+    std::shared_ptr<rtc::DataChannel> audioChannel;
     std::shared_ptr<rtc::RtpPacketizationConfig> rtpConfig;
     platform::MfH264Codec codec;
     platform::InputInjector injector;
+    platform::AudioPlayer audioPlayer;
     FileTransferManager *files = nullptr;
     ClipboardSyncManager *clipboard = nullptr;
     uint32_t rtpTimestamp = 0;
@@ -265,6 +268,29 @@ void WebRtcSession::setupPeerConnection(SessionRole role)
                         Qt::QueuedConnection);
                 }
             });
+        } else if (label == "darpan.audio") {
+            m_impl->audioChannel = dc;
+            dc->onMessage([this](rtc::message_variant data) {
+                if (!std::holds_alternative<rtc::binary>(data)) {
+                    return;
+                }
+                const auto &bin = std::get<rtc::binary>(data);
+                if (bin.size() < 12) {
+                    return;
+                }
+                const auto *raw = reinterpret_cast<const uint8_t *>(bin.data());
+                if (raw[0] != 'D' || raw[1] != 'P' || raw[2] != 'A' || raw[3] != '1') {
+                    return;
+                }
+                const int channels = int(raw[4]);
+                const uint16_t rateDiv100 = uint16_t(raw[6]) | (uint16_t(raw[7]) << 8);
+                const int sampleRate = int(rateDiv100) * 100;
+                const uint32_t seq = uint32_t(raw[8]) | (uint32_t(raw[9]) << 8)
+                                     | (uint32_t(raw[10]) << 16) | (uint32_t(raw[11]) << 24);
+                m_impl->audioPlayer.pushPcm16(sampleRate, channels, seq,
+                                              reinterpret_cast<const char *>(raw + 12),
+                                              int(bin.size() - 12));
+            });
         }
     };
 
@@ -321,6 +347,8 @@ void WebRtcSession::stop()
     m_impl->previewChannel.reset();
     m_impl->controlChannel.reset();
     m_impl->filesChannel.reset();
+    m_impl->audioChannel.reset();
+    m_impl->audioPlayer.stop();
     m_impl->rtpConfig.reset();
     m_impl->pendingPreviewValid = false;
     m_impl->pendingPreviewFrame = QImage();
@@ -461,14 +489,32 @@ void WebRtcSession::deliverRemotePreview(QImage image, uint16_t width, uint16_t 
     emit remoteFrameReady(image);
 }
 
+void WebRtcSession::setRemoteAudioMuted(bool muted)
+{
+    m_impl->audioPlayer.setMuted(muted);
+}
+
+bool WebRtcSession::isRemoteAudioMuted() const
+{
+    return m_impl->audioPlayer.isMuted();
+}
+
 void WebRtcSession::handleControlBinary(const QByteArray &payload)
 {
-    if (m_role != SessionRole::Host) {
-        return;
-    }
     uint8_t type = 0;
     QByteArray body;
     if (!protocol::parseControlMessage(payload, &type, &body)) {
+        return;
+    }
+    if (type == protocol::kAudioState && body.size() >= 4) {
+        const bool streamEnabled = uint8_t(body[0]) != 0;
+        const uint8_t speakerMode = uint8_t(body[1]);
+        const bool permissionGranted = uint8_t(body[2]) != 0;
+        const bool silenceWhileMuted = uint8_t(body[3]) != 0;
+        emit remoteAudioStateChanged(streamEnabled, speakerMode, permissionGranted, silenceWhileMuted);
+        return;
+    }
+    if (m_role != SessionRole::Host) {
         return;
     }
     m_impl->injector.handleControlMessage(type, body);

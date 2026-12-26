@@ -46,6 +46,8 @@ public:
 
     void setHostControlInjectionEnabled(bool enabled);
     void sendControlPayload(const QByteArray &payload);
+    void setRemoteAudioMuted(bool muted);
+    bool isRemoteAudioMuted() const;
 
     FileTransferManager *fileTransfer() const;
     ClipboardSyncManager *clipboardSync() const;
@@ -62,6 +64,8 @@ signals:
     void remoteFrameReady(const QImage &frame);
     void remoteStreamResized(const QSize &size);
     void previewChannelOpen();
+    void remoteAudioStateChanged(bool streamEnabled, uint8_t speakerMode, bool permissionGranted,
+                                 bool silenceWhileMuted);
     void errorOccurred(const QString &message);
 
 private:

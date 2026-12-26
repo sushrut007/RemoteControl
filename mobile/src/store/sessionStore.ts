@@ -39,6 +39,10 @@ export interface SessionState {
   screenShareActive: boolean;
   capturePausedBySystem: boolean;
   accessibilityGranted: boolean;
+  hostAudioStreamEnabled: boolean;
+  hostSpeakerMode: 0 | 1 | 2;
+  hostAudioPermissionGranted: boolean;
+  hostAudioSilenceWhileMuted: boolean;
   latestPreviewFrame: PreviewFrame | null;
   previewBase64: string | null;
   streamWidth: number;
@@ -66,6 +70,12 @@ export interface SessionState {
   setScreenShareActive: (active: boolean) => void;
   setCapturePausedBySystem: (paused: boolean) => void;
   setAccessibilityGranted: (granted: boolean) => void;
+  setHostAudioState: (state: {
+    streamEnabled: boolean;
+    speakerMode: 0 | 1 | 2;
+    permissionGranted: boolean;
+    silenceWhileMuted: boolean;
+  }) => void;
   setPreviewFrame: (frame: PreviewFrame | { base64: string; width: number; height: number; jpegBytes?: Uint8Array }) => void;
   clearPreviewFrame: () => void;
   setControlState: (state: ControlState) => void;
@@ -91,6 +101,10 @@ export const useSessionStore = create<SessionState>((set) => ({
   screenShareActive: true,
   capturePausedBySystem: false,
   accessibilityGranted: false,
+  hostAudioStreamEnabled: true,
+  hostSpeakerMode: 0,
+  hostAudioPermissionGranted: true,
+  hostAudioSilenceWhileMuted: false,
   latestPreviewFrame: null,
   previewBase64: null,
   streamWidth: 1280,
@@ -116,6 +130,10 @@ export const useSessionStore = create<SessionState>((set) => ({
       lastError: null,
       screenShareActive: true,
       capturePausedBySystem: false,
+      hostAudioStreamEnabled: true,
+      hostSpeakerMode: 0,
+      hostAudioPermissionGranted: true,
+      hostAudioSilenceWhileMuted: false,
       controlState: role === 'host' ? 'granted' : 'none',
     }),
 
@@ -128,6 +146,10 @@ export const useSessionStore = create<SessionState>((set) => ({
       rtcConnected: false,
       screenShareActive: true,
       capturePausedBySystem: false,
+      hostAudioStreamEnabled: true,
+      hostSpeakerMode: 0,
+      hostAudioPermissionGranted: true,
+      hostAudioSilenceWhileMuted: false,
       latestPreviewFrame: null,
       previewBase64: null,
       controlState: 'none',
@@ -143,6 +165,14 @@ export const useSessionStore = create<SessionState>((set) => ({
   setScreenShareActive: (screenShareActive) => set({ screenShareActive }),
   setCapturePausedBySystem: (capturePausedBySystem) => set({ capturePausedBySystem }),
   setAccessibilityGranted: (accessibilityGranted) => set({ accessibilityGranted }),
+
+  setHostAudioState: (audio) =>
+    set({
+      hostAudioStreamEnabled: audio.streamEnabled,
+      hostSpeakerMode: audio.speakerMode,
+      hostAudioPermissionGranted: audio.permissionGranted,
+      hostAudioSilenceWhileMuted: audio.silenceWhileMuted,
+    }),
 
   setPreviewFrame: (frame: any) => {
     let uri = '';

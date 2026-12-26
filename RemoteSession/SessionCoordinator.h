@@ -42,6 +42,8 @@ public:
     void cancelFileTransfer(uint32_t transferId);
     void shutdownOnExit();
     void toggleHostScreenSharing();
+    void toggleRemoteAudioMute();
+    void cycleHostSpeakerMode();
 
 private:
     void wireSignaling();
@@ -74,6 +76,12 @@ private:
     bool m_controlRequestPending = false;
     bool m_hostScreenSharingActive = true;
     bool m_hostDepartedPending = false;
+    bool m_remoteAudioMuted = false;
+    bool m_hostAudioKnown = false;
+    bool m_hostAudioStreamEnabled = true;
+    uint8_t m_hostSpeakerMode = 0;
+    bool m_hostAudioPermGranted = true;
+    bool m_hostAudioSilenceWhileMuted = false;
     QString m_lastKnownLocalRole;
     QString m_lastJoinAttemptRoomId;
 };

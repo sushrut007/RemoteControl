@@ -39,6 +39,8 @@ public:
     void setRoomHostUi(bool isHost);
     void setCaptureBackendText(const QString &backend);
     void setSessionSharingIndicator(bool active, const QString &message);
+    void updateRemoteAudioUi(bool pcMuted, bool hostAudioKnown, bool hostStreamEnabled,
+                             uint8_t hostSpeakerMode, bool hostPermGranted, bool hostSilenceWhileMuted);
 
     FileTransferPanel *fileTransferPanel() const { return m_fileTransferPanel; }
     void recordRecentRoom(const QString &roomId, bool pinRequired);
@@ -96,6 +98,8 @@ private:
     QLabel *m_captureBackendLabel = nullptr;
     QPushButton *m_fullscreenVideoBtn = nullptr;
     QPushButton *m_detachVideoBtn = nullptr;
+    QPushButton *m_remoteAudioMuteBtn = nullptr;
+    QPushButton *m_hostSpeakerModeBtn = nullptr;
     QFrame *m_detachedPlaceholder = nullptr;
     QWidget *m_videoPanel = nullptr;
     FileTransferPanel *m_fileTransferPanel = nullptr;
